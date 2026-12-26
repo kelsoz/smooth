@@ -20,6 +20,14 @@ pub enum Button {
     Middle,
 }
 
+/// Input method (IME) composition events so preedit text renders inline with DirectWrite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImeEv {
+    Preedit(String, usize),
+    Commit(String),
+    End,
+}
+
 /// What happened, in the order it happened. The first number is the window, points are its pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ev {
@@ -32,6 +40,7 @@ pub enum Ev {
     Wheel(isize, i32, i32, i32),
     Key(u16),
     Char(char),
+    Ime(ImeEv),
     Active(isize, bool),
     /// The shell hook: code and window.
     Shell(u32, isize),
@@ -169,6 +178,40 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         push(Ev::Char(c));
                     }
                 }
+            }
+            WM_IME_SETCONTEXT => {
+                // Draw composition inline in DirectWrite; keep the system candidate window.
+                let masked = LPARAM(l.0 & !(windows::Win32::UI::Input::Ime::ISC_SHOWUICOMPOSITIONWINDOW as isize));
+                return DefWindowProcW(h, m, w, masked);
+            }
+            WM_IME_STARTCOMPOSITION => return LRESULT(0),
+            WM_IME_COMPOSITION => {
+                use windows::Win32::UI::Input::Ime::*;
+                let flags = l.0 as u32;
+                if flags == 0 {
+                    push(Ev::Ime(ImeEv::End));
+                } else {
+                    let c = ImmGetContext(h);
+                    if !c.is_invalid() {
+                        if flags & GCS_RESULTSTR.0 != 0 {
+                            if let Some(text) = read_ime_string(c, GCS_RESULTSTR) {
+                                push(Ev::Ime(ImeEv::Commit(text)));
+                            }
+                        }
+                        if flags & GCS_COMPSTR.0 != 0 {
+                            let text = read_ime_string(c, GCS_COMPSTR).unwrap_or_default();
+                            let pos = ImmGetCompositionStringW(c, GCS_CURSORPOS, None, 0);
+                            let cursor = if pos >= 0 { utf16_to_char_pos(&text, pos as usize) } else { text.chars().count() };
+                            push(Ev::Ime(ImeEv::Preedit(text, cursor)));
+                        }
+                        let _ = ImmReleaseContext(h, c);
+                    }
+                }
+                return LRESULT(0);
+            }
+            WM_IME_ENDCOMPOSITION => {
+                push(Ev::Ime(ImeEv::End));
+                return LRESULT(0);
             }
             WM_ACTIVATE => {
                 push(Ev::Active(me, w.0 & 0xffff != WA_INACTIVE as usize));
@@ -331,15 +374,69 @@ pub fn focus(h: isize) {
 pub fn held(k: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(k.0 as i32) < 0 }
 }
-/// Tell the input method where the caret is, so its window opens next to it.
-pub fn caret(h: isize, x: i32, y: i32, height: i32) {
+unsafe fn read_ime_string(c: windows::Win32::UI::Input::Ime::HIMC, index: windows::Win32::UI::Input::Ime::IME_COMPOSITION_STRING) -> Option<String> {
+    use windows::Win32::UI::Input::Ime::ImmGetCompositionStringW;
+    let bytes = ImmGetCompositionStringW(c, index, None, 0);
+    if bytes < 0 {
+        return None;
+    }
+    if bytes == 0 {
+        return Some(String::new());
+    }
+    let mut buf = vec![0u16; (bytes as usize) / 2];
+    let got = ImmGetCompositionStringW(c, index, Some(buf.as_mut_ptr() as _), bytes as u32);
+    if got < 0 {
+        return None;
+    }
+    buf.truncate((got as usize) / 2);
+    Some(String::from_utf16_lossy(&buf))
+}
+
+fn utf16_to_char_pos(s: &str, utf16_units: usize) -> usize {
+    let mut units = 0;
+    for (i, ch) in s.chars().enumerate() {
+        if units >= utf16_units {
+            return i;
+        }
+        units += ch.len_utf16();
+    }
+    s.chars().count()
+}
+
+/// Tell the input method where the caret is and what font/size the field uses, so its candidate window
+/// opens next to the caret and any IMM font query gets a DPI-scaled ClearType font.
+pub fn caret(h: isize, x: i32, y: i32, height: i32, font_px: i32, family: &str) {
     use windows::Win32::UI::Input::Ime::*;
     unsafe {
         let c = ImmGetContext(hwnd(h));
         if !c.is_invalid() {
             let p = POINT { x, y };
+            let mut lf = LOGFONTW { lfHeight: -font_px.max(12), lfWeight: FW_NORMAL.0 as i32, lfCharSet: DEFAULT_CHARSET, lfQuality: CLEARTYPE_QUALITY, ..Default::default() };
+            let face = if !family.is_empty() {
+                family
+            } else if smooth_core::i18n::chinese() {
+                "Microsoft YaHei UI"
+            } else {
+                "Segoe UI"
+            };
+            for (dst, src) in lf.lfFaceName.iter_mut().take(31).zip(face.encode_utf16()) {
+                *dst = src;
+            }
+            let _ = ImmSetCompositionFontW(c, &lf);
             let _ = ImmSetCompositionWindow(c, &COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: p, rcArea: Default::default() });
             let _ = ImmSetCandidateWindow(c, &CANDIDATEFORM { dwIndex: 0, dwStyle: CFS_EXCLUDE, ptCurrentPos: p, rcArea: RECT { left: x, top: y, right: x + 1, bottom: y + height } });
+            let _ = ImmReleaseContext(hwnd(h), c);
+        }
+    }
+}
+
+/// Cancel an in-progress IME composition when leaving a text field.
+pub fn cancel_ime(h: isize) {
+    use windows::Win32::UI::Input::Ime::*;
+    unsafe {
+        let c = ImmGetContext(hwnd(h));
+        if !c.is_invalid() {
+            let _ = ImmNotifyIME(c, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
             let _ = ImmReleaseContext(hwnd(h), c);
         }
     }
@@ -357,5 +454,20 @@ pub fn call(c: Call) -> Option<u32> {
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
         PostMessageW(Some(h), call_message(), WPARAM(c as usize), LPARAM(0)).ok().map(|_| pid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ime_utf16_cursor_maps_to_char_index() {
+        assert_eq!(utf16_to_char_pos("ni'hao", 0), 0);
+        assert_eq!(utf16_to_char_pos("ni'hao", 3), 3);
+        assert_eq!(utf16_to_char_pos("你好世界", 2), 2);
+        assert_eq!(utf16_to_char_pos("a😀b", 1), 1);
+        assert_eq!(utf16_to_char_pos("a😀b", 3), 2);
+        assert_eq!(utf16_to_char_pos("a😀b", 99), 3);
     }
 }

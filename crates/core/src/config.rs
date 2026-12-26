@@ -55,7 +55,7 @@ choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
-choice!(Lang { Auto, En, Pl });
+choice!(Lang { Auto, En, Pl, ZhCn });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
@@ -522,5 +522,17 @@ mod tests {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    #[test]
+    fn language_round_trips_and_falls_back() {
+        let mut c = Config::default();
+        assert_eq!(c.general.language, Lang::Auto);
+        c.general.language = Lang::ZhCn;
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(text.contains("language = \"zh-cn\""));
+        assert_eq!(Config::parse(&text).general.language, Lang::ZhCn);
+        assert_eq!(Config::parse("[general]\nlanguage = \"en\"\n").general.language, Lang::En);
+        assert_eq!(Config::parse("[general]\nlanguage = \"pl\"\n").general.language, Lang::Pl);
+        assert_eq!(Config::parse("[general]\nlanguage = \"unknown\"\n").general.language, Lang::Auto);
     }
 }

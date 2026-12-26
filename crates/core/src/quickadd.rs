@@ -10,13 +10,13 @@ pub struct Entry {
 }
 
 const DAYS: [&[&str]; 7] = [
-    &["monday", "mon", "poniedziałek", "poniedzialek", "pon"],
-    &["tuesday", "tue", "wtorek", "wt"],
-    &["wednesday", "wed", "środa", "środę", "sroda", "srode", "śr"],
-    &["thursday", "thu", "czwartek", "czw"],
-    &["friday", "fri", "piątek", "piatek", "pt"],
-    &["saturday", "sat", "sobota", "sobotę", "sobote", "sob"],
-    &["sunday", "sun", "niedziela", "niedzielę", "niedziele", "nd"],
+    &["monday", "mon", "poniedziałek", "poniedzialek", "pon", "周一", "星期一"],
+    &["tuesday", "tue", "wtorek", "wt", "周二", "星期二"],
+    &["wednesday", "wed", "środa", "środę", "sroda", "srode", "śr", "周三", "星期三"],
+    &["thursday", "thu", "czwartek", "czw", "周四", "星期四"],
+    &["friday", "fri", "piątek", "piatek", "pt", "周五", "星期五"],
+    &["saturday", "sat", "sobota", "sobotę", "sobote", "sob", "周六", "星期六"],
+    &["sunday", "sun", "niedziela", "niedzielę", "niedziele", "nd", "周日", "周天", "星期日", "星期天"],
 ];
 
 fn time(tok: &str) -> Option<i64> {
@@ -70,9 +70,9 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
         }
         if day == today {
             let hit = match low.as_str() {
-                "today" | "dzisiaj" | "dziś" | "dzis" => Some(today),
-                "tomorrow" | "jutro" => Some(today.add(1)),
-                "pojutrze" => Some(today.add(2)),
+                "today" | "dzisiaj" | "dziś" | "dzis" | "今天" => Some(today),
+                "tomorrow" | "jutro" | "明天" => Some(today.add(1)),
+                "pojutrze" | "后天" => Some(today.add(2)),
                 _ => DAYS.iter().position(|n| n.contains(&low.as_str())).map(|wd| {
                     let ahead = (wd as i64 - today.weekday() as i64).rem_euclid(7);
                     today.add(if ahead == 0 { 7 } else { ahead })

@@ -322,14 +322,27 @@ impl<'a, 'p> Ui<'a, 'p> {
         let on = self.st.field == Some(f);
         let secret = f == Field::WifiPassword;
         let mask = |s: String| if secret { "•".repeat(s.chars().count()) } else { s };
-        let shown = mask(t.text.clone());
+        let ime = if on && !secret { self.st.ime.as_ref().filter(|(p, _)| !p.is_empty()) } else { None };
+        let (shown, caret, marked, preedit) = if let Some((pre, pre_cursor)) = ime {
+            let (sel_l, sel_r) = t.selection();
+            let before = t.before(sel_l);
+            let after: String = t.text.chars().skip(sel_r).collect();
+            let pre_before: String = pre.chars().take(*pre_cursor).collect();
+            let pre_x = self.p.measure(&before, size, 400);
+            let pre_w = self.p.measure(pre, size, 400);
+            let caret = self.p.measure(&format!("{before}{pre_before}"), size, 400);
+            (format!("{before}{pre}{after}"), caret, None, Some((pre_x, pre_w)))
+        } else {
+            let shown = mask(t.text.clone());
+            let x = |at: usize| self.p.measure(&mask(t.before(at)), size, 400);
+            let caret = x(t.caret);
+            let sel = t.selection();
+            let marked = (sel.0 != sel.1).then(|| (x(sel.0), x(sel.1)));
+            (shown, caret, marked, None)
+        };
         if shown.is_empty() {
             self.text(placeholder, a, size, 400, self.c.faint);
         }
-        let x = |at: usize| self.p.measure(&mask(t.before(at)), size, 400);
-        let caret = x(t.caret);
-        let marked = t.selection();
-        let marked = (marked.0 != marked.1).then(|| (x(marked.0), x(marked.1)));
         // Keep the caret in view.
         let shift = (caret - a.w + 4.0).max(0.0);
         self.out.edits.push((f, rect(a.x - shift, a.y, a.w + shift, a.h), size));
@@ -339,6 +352,9 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
         if !shown.is_empty() {
             self.text(&shown, rect(a.x - shift, a.y, a.w + shift + 1000.0, a.h), size, 400, self.c.text);
+        }
+        if let Some((px, pw)) = preedit {
+            self.p.fill(rect(a.x + px - shift, a.cy() + size * 0.62, pw.max(2.0), 1.5), 0.75, self.c.accent);
         }
         self.p.unclip();
         if on {

@@ -75,6 +75,7 @@ impl App {
             Ev::Wheel(h, d, x, y) => self.wheel(h, d, x, y),
             Ev::Key(k) => self.key_down(k),
             Ev::Char(c) => self.typed(c),
+            Ev::Ime(e) => self.ime(e),
             _ => {}
         }
     }
@@ -645,6 +646,11 @@ impl App {
         if self.st.field == f {
             return;
         }
+        if self.st.ime.take().is_some() {
+            if let Some((n, _)) = self.front() {
+                win::cancel_ime(self.screens[n].input);
+            }
+        }
         self.commit_field();
         self.st.field = f;
         if let Some(f) = f {
@@ -704,10 +710,49 @@ impl App {
             self.set_field(self.home_field());
         }
         let Some(f) = self.st.field else { return };
+        self.st.ime = None;
         self.show_focus(None);
         self.st.drafts.entry(f).or_default().insert(c.encode_utf8(&mut [0; 4]));
         self.dirty |= topic::EDIT;
         self.edited(f);
+    }
+    fn ime(&mut self, e: win::ImeEv) {
+        match e {
+            win::ImeEv::Preedit(text, cursor) => {
+                if self.shown.menu.is_some() {
+                    return;
+                }
+                if self.st.field.is_none() {
+                    self.set_field(self.home_field());
+                }
+                if self.st.field.is_none() {
+                    return;
+                }
+                self.show_focus(None);
+                self.st.ime = (!text.is_empty()).then_some((text, cursor));
+                self.dirty |= topic::EDIT;
+            }
+            win::ImeEv::Commit(text) => {
+                self.st.ime = None;
+                if text.is_empty() || self.shown.menu.is_some() {
+                    self.dirty |= topic::EDIT;
+                    return;
+                }
+                if self.st.field.is_none() {
+                    self.set_field(self.home_field());
+                }
+                let Some(f) = self.st.field else { return };
+                self.show_focus(None);
+                self.st.drafts.entry(f).or_default().insert(&text);
+                self.dirty |= topic::EDIT;
+                self.edited(f);
+            }
+            win::ImeEv::End => {
+                if self.st.ime.take().is_some() {
+                    self.dirty |= topic::EDIT;
+                }
+            }
+        }
     }
     /// The text of a field is different now.
     pub fn edited(&mut self, f: Field) {
@@ -944,12 +989,17 @@ impl App {
                 }
             }
         }
-        if self.st.field.is_some() {
+        if let Some(field) = self.st.field {
             if let Some((n, slot)) = self.front() {
                 let s = &self.screens[n];
-                if let Some(r) = s.surface(slot).and_then(|f| Some(f.page.caret()?.offset(f.rect.x, f.rect.y))) {
+                if let Some((r, font_size)) = s.surface(slot).and_then(|f| {
+                    let r = f.page.caret()?.offset(f.rect.x, f.rect.y);
+                    let q = f.page.edit(field).map(|(_, q)| q).unwrap_or(14.0);
+                    Some((r, q))
+                }) {
                     let r = crate::surface::px(r, s.scale);
-                    win::caret(s.input, r.x as i32, r.y as i32, r.h as i32);
+                    let font_px = (font_size * s.scale).round() as i32;
+                    win::caret(s.input, r.x as i32, r.y as i32, r.h as i32, font_px, &self.st.cfg.look.font);
                 }
             }
         }
