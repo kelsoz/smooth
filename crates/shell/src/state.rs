@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 pub enum What {
     Island(Island),
     Home,
+    /// The month and the selected day's agenda, from the date on the status panel.
+    Calendar,
     Start,
     Code,
     /// What was copied, to choose from.
@@ -65,7 +67,15 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    /// The time, network and volume panel.
+    Status,
+    /// The main pill and the apps area.
+    Main,
+    /// The same menu as the bar, for one island that can be taken off it.
+    Island(Island),
     Power,
+    /// Windows' own system menu, the one Win+X opens.
+    WinX,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
@@ -123,6 +133,7 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    Shadow,
     IconSize,
 }
 
@@ -149,6 +160,12 @@ pub enum Act {
     Windows(String),
     Launch(String),
     Admin(String),
+    /// Open a program as administrator, such as Windows Terminal.
+    Elevate(String),
+    /// Switch the window in front between Chinese and English.
+    ToggleIme,
+    /// Show the desktop, or bring the windows back.
+    ShowDesktop,
     NewWindow(String),
     Pin(String),
     Unpin(String),
@@ -407,6 +424,8 @@ pub struct State {
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
+    /// Whether the last non-Smooth foreground window uses a Chinese keyboard layout.
+    pub ime_chinese: bool,
     /// Active IME preedit text and cursor position in chars, drawn inline in the focused field.
     pub ime: Option<(String, usize)>,
     pub results: Vec<Hit>,
@@ -492,6 +511,7 @@ impl State {
             month: false,
             drafts: Default::default(),
             field: None,
+            ime_chinese: false,
             ime: None,
             results: vec![],
             clips: vec![],

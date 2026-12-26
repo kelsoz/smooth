@@ -19,8 +19,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let order = &st.cfg.bar.order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
-    // Keep the user's position in the order even when all favourite apps are closed.
-    items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
+    // The tray island keeps its place while it is on the bar, so its chooser stays reachable with no pinned icons.
     // The apps take what the others leave.
     let n = st.tasks_on(ctx.monitor).len();
     loop {
@@ -112,7 +111,9 @@ mod tests {
         let (mut ctx, mut st) = screen(1920.0, 1080.0);
         let original = islands(&st, &sh, &mut ctx, None);
         st.cfg.bar.toggle_tray_pin("app:chat:1");
-        assert_eq!(islands(&st, &sh, &mut ctx, None), original);
+        let empty = islands(&st, &sh, &mut ctx, None);
+        assert!(empty.iter().any(|(i, r)| *i == Island::Tray && r.w > 0.0));
+        assert_ne!(empty, original);
         let mut icon = smooth_platform::tray::Icon::default();
         icon.pin_key = "app:chat:1".into();
         icon.image = Some(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
@@ -120,7 +121,7 @@ mod tests {
         let shown = islands(&st, &sh, &mut ctx, None);
         assert!(shown.iter().any(|(i, r)| *i == Island::Tray && r.w > 0.0));
         st.tray[0].hidden = true;
-        assert_eq!(islands(&st, &sh, &mut ctx, None), original);
+        assert_eq!(islands(&st, &sh, &mut ctx, None), empty);
         st.tray[0].hidden = false;
         assert_eq!(islands(&st, &sh, &mut ctx, None), shown);
         for i in 2..=30 {

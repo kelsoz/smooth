@@ -77,6 +77,8 @@ pub enum Tick {
     Clean,
     Save,
     Restyle,
+    /// Refresh the input-method island.
+    Ime,
     Display,
     Trim,
     /// The second click of a double click on a tray icon did not come.
@@ -478,6 +480,12 @@ impl App {
         } else if !stats {
             self.cancel(Tick::Stats);
         }
+        let ime = bar && self.st.cfg.bar.order.contains(&Island::Ime);
+        if ime && !self.waiting(Tick::Ime) {
+            self.after(Tick::Ime, 250);
+        } else if !ime {
+            self.cancel(Tick::Ime);
+        }
         // The second hand: a running timer, or a song that is being looked at.
         let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
@@ -523,6 +531,17 @@ impl App {
                     self.timer_done();
                 }
                 self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
+            }
+            Tick::Ime => {
+                if let Some(zh) = os::ime::foreground_chinese() {
+                    if self.st.ime_chinese != zh {
+                        self.st.ime_chinese = zh;
+                        self.dirty |= topic::VIEW;
+                    }
+                }
+                if self.st.cfg.bar.order.contains(&Island::Ime) {
+                    self.after(Tick::Ime, 250);
+                }
             }
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
@@ -1181,6 +1200,7 @@ impl App {
 
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
+        tray::follow_bar(self.st.cfg.bar.edge == Edge::Top);
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
         keys::WIN.store(on && g.win_key, Relaxed);
@@ -1470,7 +1490,7 @@ impl App {
         });
         let island = match &what {
             What::Widget(i) => *i,
-            What::Weather | What::Quick(_) => Island::Status,
+            What::Weather | What::Calendar | What::Quick(_) => Island::Status,
             What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
@@ -1536,7 +1556,7 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
-            What::Home => {
+            What::Home | What::Calendar => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
             }
@@ -1934,6 +1954,9 @@ impl App {
                 self.wallpaper();
             }
             self.after(Tick::Restyle, 25);
+        }
+        if was.bar.edge != now.bar.edge {
+            tray::follow_bar(now.bar.edge == Edge::Top);
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();

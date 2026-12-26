@@ -72,11 +72,17 @@ pub fn draw(ui: &mut Ui, i: Island) {
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
-        s.alt = Act::Open(What::Menu(Menu::Bar));
+        s.alt = Act::Open(What::Menu(menu_of(i)));
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
-        s.tip = (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone());
+        s.tip = if i == Island::Ime {
+            Some(ime_tip(st))
+        } else if i == Island::Desktop {
+            Some(tr("Show desktop").into())
+        } else {
+            (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone())
+        };
     }
     island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
 }
@@ -135,6 +141,8 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Ime => Some((ime_tip(st), Act::ToggleIme)),
+        Island::Desktop => Some((tr("Show desktop").into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
     }
 }
@@ -234,14 +242,29 @@ fn pinned_tray(st: &State) -> impl Iterator<Item = usize> + '_ {
     st.cfg.bar.tray_pins.iter().filter_map(|key| st.tray.iter().position(|t| t.available() && t.pin_key == *key))
 }
 
+/// Right-click on an island that can leave the bar offers to close that island.
+pub fn menu_of(i: Island) -> Menu {
+    match i {
+        Island::Status => Menu::Status,
+        Island::Pill | Island::Apps => Menu::Main,
+        i if i.fixed() => Menu::Bar,
+        i => Menu::Island(i),
+    }
+}
+
 fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     let pins: Vec<_> = pinned_tray(st).collect();
-    if pins.is_empty() {
-        return;
-    }
     let slots = ((ctx.w * 0.18 / 32.0) as usize).max(2);
     let visible = if pins.len() > slots { slots - 1 } else { pins.len() };
-    f.gap(5.0);
+    f.gap(4.0);
+    f.add(26.0, |ui, r| {
+        let q = r.center(24.0, 24.0);
+        ui.p.icon(g::LEFT, q, 11.0, ui.c.dim);
+        let s = ui.spot(q, tr("Choose tray icons"), 12.0, Act::Open(What::Quick(Quick::Tray)));
+        s.tip = Some(tr("Choose tray icons").into());
+        s.alt = Act::Open(What::Menu(Menu::Island(Island::Tray)));
+    });
+    f.gap(2.0);
     for &i in &pins[..visible] {
         f.add(32.0, |ui, r| super::quick::tray_icon(ui, i, r.center(32.0, 32.0)));
     }
@@ -262,6 +285,22 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
+        Island::Desktop => {
+            f.add(f.h, |ui, r| ui.p.icon(g::SCREEN, r, 16.0, ui.c.text));
+            return;
+        }
+        Island::Ime => {
+            let zh = st.ime_chinese;
+            f.add(f.h, |ui, r| {
+                let c = ui.c;
+                if zh {
+                    ui.center("中", r, 16.0, 600, c.accent);
+                } else {
+                    ui.center("EN", r, 12.5, 600, c.text);
+                }
+            });
+            return;
+        }
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -273,7 +312,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 let r = rect(from, 4.0, f.x - from, f.h - 8.0);
                 if let Some(ui) = &mut f.ui {
                     let s = ui.spot(r, label, 16.0, act);
-                    s.alt = Act::Open(What::Menu(Menu::Bar));
+                    s.alt = Act::Open(What::Menu(Menu::Status));
                     s.detail = detail;
                 }
             };
@@ -305,7 +344,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
             });
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
-            chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
+            chunk(f, tr("Calendar"), now, Act::Toggle(What::Calendar), &mut |f| {
                 f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
                 f.gap(7.0);
                 f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
@@ -458,7 +497,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         let a = r.center(36.0, 32.0);
         ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });
         let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
-        s.alt = Act::Open(What::Menu(Menu::Power));
+        s.alt = Act::Open(What::Menu(Menu::WinX));
         s.pic = Some(START.into());
     });
     let tasks = st.tasks_on(ctx.monitor);
@@ -771,5 +810,13 @@ mod tests {
         assert_eq!(super::spaced("482913"), "482 913");
         assert_eq!(super::spaced("1234"), "1234");
         assert_eq!(super::spaced("AB-12-CD"), "AB-12-CD");
+    }
+}
+
+fn ime_tip(st: &State) -> String {
+    if st.ime_chinese {
+        tr("Input method: Chinese").into()
+    } else {
+        tr("Input method: English").into()
     }
 }

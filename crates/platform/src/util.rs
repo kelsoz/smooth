@@ -243,6 +243,17 @@ pub fn reveal(path: &str) {
     run("explorer.exe", &format!("/select,\"{path}\""), false);
 }
 
+/// Press the play/pause media key, for when no media session is being followed.
+pub fn media_play_pause() {
+    let key = |up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_MEDIA_PLAY_PAUSE, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+    };
+    unsafe {
+        SendInput(&[key(false), key(true)], size_of::<INPUT>() as i32);
+    }
+}
+
 /// Ask Windows for the right to bring a window forward. It is granted to whoever sent the last input.
 pub fn earn_foreground() {
     unsafe {

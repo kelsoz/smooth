@@ -4,9 +4,10 @@ use crate::image::{self, Pixels};
 use crate::util::{hwnd, id, text};
 use crate::Post;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
@@ -166,6 +167,48 @@ struct Host {
 }
 thread_local!(static HOST: RefCell<Option<Host>> = const { RefCell::new(None) });
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// Whether our bar is on the top edge of the screen rather than the bottom.
+static BAR_TOP: AtomicBool = AtomicBool::new(false);
+
+/// Tell the tray host which edge our bar is on. Programs that ask where their icon is
+/// (Shell_NotifyIconGetRect) get an answer placed against the window named Shell_TrayWnd,
+/// which is ours and starts at the top left of the screen; it is moved to where the icons are shown.
+pub fn follow_bar(top: bool) {
+    BAR_TOP.store(top, Relaxed);
+    place_host();
+}
+
+/// Put our Shell_TrayWnd where Explorer's taskbar is, or on the opposite edge when our bar is there.
+fn place_host() {
+    let h = WINDOW.load(Relaxed);
+    let Some(e) = explorer() else { return };
+    if h == 0 {
+        return;
+    }
+    unsafe {
+        let mut er = RECT::default();
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetWindowRect(e, &mut er).is_err() || !GetMonitorInfoW(MonitorFromWindow(e, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+            return;
+        }
+        let m = mi.rcMonitor;
+        let (ew, eh) = (er.right - er.left, er.bottom - er.top);
+        let (x, mut y) = (er.left, er.top);
+        // A taskbar on the left or right is not mirrored: our bar is only on the top or the bottom.
+        if ew >= eh {
+            let explorer_top = (er.top + er.bottom) / 2 < (m.top + m.bottom) / 2;
+            match (BAR_TOP.load(Relaxed), explorer_top) {
+                (true, false) => y = m.top + (er.top - (m.bottom - eh)),
+                (false, true) => y = m.bottom - eh - (er.top - m.top),
+                _ => {}
+            }
+        }
+        let (h, mut hr) = (hwnd(h), RECT::default());
+        if GetWindowRect(h, &mut hr).is_ok() && (hr.left != x || hr.top != y) {
+            let _ = SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
 
 fn explorer() -> Option<HWND> {
     crate::taskbar::explorer_bars().into_iter().next()
@@ -229,6 +272,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_TIMER => {
                 lend_tasks(h);
+                place_host();
                 // Explorer raises its own window now and then; whoever is in front gets the icons.
                 if FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|f| f != h) {
                     let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -278,6 +322,7 @@ pub fn start(post: Post<Event>) {
         lend_tasks(h);
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         WINDOW.store(id(h), Relaxed);
+        place_host();
         SetTimer(Some(h), RAISE, 2000, None);
         let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
         let mut m = MSG::default();

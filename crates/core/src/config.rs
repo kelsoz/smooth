@@ -104,12 +104,28 @@ pub enum Island {
     Github,
     ScreenTime,
     Wallpaper,
+    Ime,
+    Desktop,
     Tray,
 }
 
 impl Island {
-    pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Tray];
+    pub const ALL: &'static [Island] = &[
+        Island::Status,
+        Island::Pill,
+        Island::Apps,
+        Island::Memory,
+        Island::Cpu,
+        Island::Disk,
+        Island::Network,
+        Island::Ai,
+        Island::Github,
+        Island::ScreenTime,
+        Island::Wallpaper,
+        Island::Ime,
+        Island::Desktop,
+        Island::Tray,
+    ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -157,6 +173,8 @@ pub struct Look {
     pub glass: Glass,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
+    /// 0 (none) – 1 (full). The same strength in the dark and the light theme.
+    pub shadow: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
     pub font: String,
@@ -310,6 +328,7 @@ impl Default for Look {
             theme: Theme::Auto,
             glass: Glass::Live,
             tint: 0.62,
+            shadow: 0.55,
             accent: String::new(),
             font: String::new(),
             style: MotionStyle::Springy,
@@ -432,6 +451,7 @@ impl Config {
             }
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.shadow = if self.look.shadow.is_finite() { self.look.shadow.clamp(0.0, 1.0) } else { 0.55 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
@@ -522,6 +542,40 @@ mod tests {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    #[test]
+    fn shadow_defaults_round_trips_and_is_clamped() {
+        assert_eq!(Config::default().look.shadow, 0.55);
+        assert_eq!(Config::parse("[look]\ntint = 0.62\n").look.shadow, 0.55);
+        let mut c = Config::default();
+        c.look.shadow = 0.8;
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(text.contains("shadow = 0.8"));
+        assert_eq!(Config::parse(&text).look.shadow, 0.8);
+        assert_eq!(Config::parse("[look]\nshadow = 4.0\n").look.shadow, 1.0);
+        assert_eq!(Config::parse("[look]\nshadow = -1.0\n").look.shadow, 0.0);
+        assert_eq!(Config::parse("[look]\nshadow = nan\n").look.shadow, 0.55);
+        assert_eq!(Config::parse("[look]\nshadow = inf\n").look.shadow, 0.55);
+    }
+    #[test]
+    fn ime_island_round_trips_and_stays_optional() {
+        assert!(!Config::default().bar.order.contains(&Island::Ime));
+        let c = Config::parse("[bar]\norder = [\"pill\", \"apps\", \"ime\"]");
+        assert!(c.bar.order.contains(&Island::Ime));
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(text.contains("\"ime\""));
+        assert_eq!(Config::parse(&text).bar.order, c.bar.order);
+        assert!(!Config::parse("[bar]\norder = [\"pill\", \"apps\"]").bar.order.contains(&Island::Ime));
+    }
+    #[test]
+    fn desktop_island_round_trips_and_stays_optional() {
+        assert!(!Config::default().bar.order.contains(&Island::Desktop));
+        let c = Config::parse("[bar]\norder = [\"pill\", \"apps\", \"desktop\"]");
+        assert!(c.bar.order.contains(&Island::Desktop));
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(text.contains("\"desktop\""));
+        assert_eq!(Config::parse(&text).bar.order, c.bar.order);
+        assert!(!Config::parse("[bar]\norder = [\"pill\", \"apps\"]").bar.order.contains(&Island::Desktop));
     }
     #[test]
     fn language_round_trips_and_falls_back() {

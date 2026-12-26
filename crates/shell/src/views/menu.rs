@@ -3,6 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
+use smooth_core::config::Island;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
@@ -84,22 +85,11 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
         }
-        Menu::Bar => {
-            let mut v = vec![];
-            if st.update.newer().is_some() {
-                v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
-            }
-            v.extend([
-                i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
-                i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
-                None,
-                i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
-                i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
-                None,
-                i(g::CLOSE, tr("Quit"), Act::Quit),
-            ]);
-            v
-        }
+        Menu::Bar => bar_menu(st, i, None),
+        Menu::Status => status_menu(i),
+        Menu::Main => main_menu(i),
+        Menu::Island(island) => bar_menu(st, i, Some(*island)),
+        Menu::WinX => winx(i),
         Menu::Power => vec![
             i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
             i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
@@ -173,5 +163,114 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         ui.p.icon(i.glyph, q.cut_left(16.0), 14.0, if i.bad { c.bad } else { c.dim });
         q.cut_left(12.0);
         ui.text(&i.label, q, 13.0, 400, col);
+    }
+}
+
+fn bar_menu(st: &State, i: impl Fn(char, &str, Act) -> Option<Item>, island: Option<Island>) -> Vec<Option<Item>> {
+    let mut v = vec![];
+    if st.update.newer().is_some() {
+        v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
+    }
+    v.extend([
+        i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
+        i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
+        None,
+        i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
+        i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
+        None,
+    ]);
+    if let Some(island) = island.filter(|island| !island.fixed()) {
+        v.push(i(g::HIDE, tr("Close this island"), Act::Set(std::rc::Rc::new(move |c| c.bar.order.retain(|x| *x != island)))));
+    } else if v.last().is_some_and(|row| row.is_none()) {
+        // No bar menu offers Quit: it is easy to hit by accident. Settings → About still has it.
+        v.pop();
+    }
+    v
+}
+
+fn terminal() -> String {
+    let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_default().join("Microsoft\\WindowsApps\\wt.exe");
+    if local.is_file() {
+        local.to_string_lossy().into_owned()
+    } else {
+        "wt.exe".into()
+    }
+}
+
+fn winx(i: impl Fn(char, &str, Act) -> Option<Item>) -> Vec<Option<Item>> {
+    let term = terminal();
+    vec![
+        i(g::APPS, tr("Installed apps"), Act::Url("ms-settings:appsfeatures".into())),
+        i(g::POWER, tr("Power Options"), Act::Url("powercfg.cpl".into())),
+        i(g::INFO, tr("Event Viewer"), Act::Url("eventvwr.msc".into())),
+        i(g::SCREEN, tr("System"), Act::Url("ms-settings:about".into())),
+        i(g::CPU, tr("Device Manager"), Act::Url("devmgmt.msc".into())),
+        i(g::NETWORK, tr("Network Connections"), Act::Url("ncpa.cpl".into())),
+        i(g::DISK, tr("Disk Management"), Act::Url("diskmgmt.msc".into())),
+        i(g::SETTINGS, tr("Computer Management"), Act::Url("compmgmt.msc".into())),
+        None,
+        i(g::CODE, tr("Terminal"), Act::Url(term.clone())),
+        i(g::SHIELD, tr("Terminal (Admin)"), Act::Elevate(term)),
+        i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
+        None,
+        i(g::SETTINGS, tr("Settings"), Act::Url("ms-settings:".into())),
+        i(g::FOLDER, tr("File Explorer"), Act::Url("explorer.exe".into())),
+        i(g::SEARCH, tr("Run"), Act::Url("shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}".into())),
+        None,
+        i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
+        i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
+        i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
+    ]
+}
+
+fn status_menu(i: impl Fn(char, &str, Act) -> Option<Item>) -> Vec<Option<Item>> {
+    vec![
+        i(g::SPEAKER, tr("Sound settings"), Act::Url("ms-settings:sound".into())),
+        i(g::NETWORK, tr("Network settings"), Act::Url("ms-settings:network".into())),
+        i(g::CLOCK, tr("Adjust date and time"), Act::Url("ms-settings:dateandtime".into())),
+        None,
+        i(g::SETTINGS, tr("Smooth settings"), Act::Open(What::Settings(Page::General))),
+    ]
+}
+
+fn main_menu(i: impl Fn(char, &str, Act) -> Option<Item>) -> Vec<Option<Item>> {
+    vec![
+        i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
+        i(g::SCREEN, tr("Show desktop"), Act::ShowDesktop),
+        None,
+        i(g::APPS, tr("Islands"), Act::Open(What::Settings(Page::Bar))),
+        i(g::SETTINGS, tr("Smooth settings"), Act::Open(What::Settings(Page::General))),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels(m: &Menu) -> Vec<String> {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, locale: smooth_core::i18n::Locale::En, accent: None };
+        let st = State::new(Default::default(), look);
+        items(&st, 0, m).into_iter().map(|row| row.map_or("|".into(), |row| row.label)).collect()
+    }
+
+    #[test]
+    fn bar_menus_never_offer_quit() {
+        let quit = tr("Quit");
+        for m in [Menu::Bar, Menu::Status, Menu::Main, Menu::WinX, Menu::Island(Island::Ime), Menu::Island(Island::Tray), Menu::Island(Island::Status)] {
+            let rows = labels(&m);
+            assert!(!rows.iter().any(|l| l == quit), "{m:?} offers Quit: {rows:?}");
+            assert!(rows.last().is_some_and(|l| l != "|"), "{m:?} ends with a separator: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn fixed_panels_have_their_own_menus() {
+        assert_eq!(labels(&Menu::Status), [tr("Sound settings"), tr("Network settings"), tr("Adjust date and time"), "|", tr("Smooth settings")]);
+        assert_eq!(labels(&Menu::Main), [tr("Task Manager"), tr("Show desktop"), "|", tr("Islands"), tr("Smooth settings")]);
+        assert_eq!(labels(&Menu::Island(Island::Ime)).last().map(String::as_str), Some(tr("Close this island")));
+        assert_eq!(crate::views::bar::menu_of(Island::Status), Menu::Status);
+        assert_eq!(crate::views::bar::menu_of(Island::Pill), Menu::Main);
+        assert_eq!(crate::views::bar::menu_of(Island::Apps), Menu::Main);
+        assert_eq!(crate::views::bar::menu_of(Island::Ime), Menu::Island(Island::Ime));
     }
 }

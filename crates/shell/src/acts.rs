@@ -59,6 +59,17 @@ impl App {
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
             Act::Launch(id) => self.launch(id, false),
             Act::Admin(id) => self.launch(id, true),
+            Act::Elevate(target) => {
+                smooth_platform::util::run(&target, "", true);
+            }
+            Act::ShowDesktop => {
+                self.close(false);
+                smooth_platform::desktop::toggle();
+            }
+            Act::ToggleIme => {
+                smooth_platform::ime::toggle();
+                self.after(Tick::Ime, 120);
+            }
             Act::NewWindow(id) => self.launch(id, false),
             Act::Pin(id) => {
                 let mut v = self.st.pins().to_vec();
@@ -132,6 +143,9 @@ impl App {
                     if let Some(t) = &mut self.st.track {
                         (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
                         self.dirty |= topic::MEDIA;
+                    } else {
+                        // Nothing is tracked, so press the media key instead.
+                        util::media_play_pause();
                     }
                 }
                 let _ = self.to.media.send(c);
@@ -336,6 +350,7 @@ impl App {
                 self.expect();
                 self.close(false);
                 let shot = u.starts_with("ms-screenclip:");
+                let u = task_manager(&u);
                 util::thread("open", move || {
                     if shot {
                         // Our own panel should not be in the picture.
@@ -623,5 +638,31 @@ impl App {
         self.st.todos.retain(|t| !(t.done && t.day < today));
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
+    }
+}
+
+/// The bar menu and search open Task Manager as `taskmgr.exe`. Use Argus instead when it is installed.
+fn task_manager(target: &str) -> String {
+    const ARGUS: &str = r"C:\Program Files\Argus\argus.exe";
+    if target.eq_ignore_ascii_case("taskmgr.exe") && std::path::Path::new(ARGUS).is_file() {
+        ARGUS.into()
+    } else {
+        target.into()
+    }
+}
+
+#[cfg(test)]
+mod task_manager_tests {
+    use super::task_manager;
+
+    #[test]
+    fn task_manager_prefers_argus_when_it_is_installed() {
+        let got = task_manager("taskmgr.exe");
+        if std::path::Path::new(r"C:\Program Files\Argus\argus.exe").is_file() {
+            assert_eq!(got, r"C:\Program Files\Argus\argus.exe");
+        } else {
+            assert_eq!(got, "taskmgr.exe");
+        }
+        assert_eq!(task_manager("https://example.com"), "https://example.com");
     }
 }

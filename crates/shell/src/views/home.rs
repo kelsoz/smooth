@@ -22,7 +22,10 @@ fn tab(st: &State) -> Option<Tab> {
     t.iter().copied().find(|x| *x == st.tab).or(t.first().copied())
 }
 fn weeks(st: &State) -> usize {
-    if !st.month {
+    weeks_shown(st, st.month)
+}
+fn weeks_shown(st: &State, month: bool) -> usize {
+    if !month {
         return 1;
     }
     let first = smooth_core::date::Date::new(st.day.y, st.day.m, 1);
@@ -124,8 +127,19 @@ pub fn draw(ui: &mut Ui) {
         }
     }
     if h.calendar {
-        calendar(ui, a);
+        calendar(ui, a, false);
     }
+}
+
+/// The calendar on its own, always the whole month, with the selected day's agenda under it.
+pub fn calendar_size(st: &State, ctx: Ctx) -> (f32, f32) {
+    let h = PAD * 2.0 + 34.0 + 22.0 + weeks_shown(st, true) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0;
+    (W, h.min(ctx.h - 24.0))
+}
+
+pub fn calendar_panel(ui: &mut Ui) {
+    let a = ui.p.area().inset(PAD, PAD);
+    calendar(ui, a, true);
 }
 
 fn media(ui: &mut Ui, r: Rect) {
@@ -326,30 +340,33 @@ pub fn body(ui: &mut Ui) {
     }
 }
 
-fn calendar(ui: &mut Ui, mut a: Rect) {
+fn calendar(ui: &mut Ui, mut a: Rect, always_month: bool) {
     let (st, c) = (ui.st, ui.c);
     let monday = st.cfg.general.week_starts_monday;
     let today = st.today();
     let mut head = a.cut_top(34.0);
-    let step = |n: i64| Act::Day(if st.month { st.day.add_months(n as i32) } else { st.day.add(n * 7) });
+    let month_view = always_month || st.month;
+    let step = |n: i64| Act::Day(if month_view { st.day.add_months(n as i32) } else { st.day.add(n * 7) });
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::RIGHT, tr("Later"), step(1));
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::LEFT, tr("Earlier"), step(-1));
     if st.day != today {
         ui.button(head.cut_right(68.0).inset(2.0, 3.0), None, tr("Today"), Kind::Normal, Act::Day(today));
     }
     let title = format!("{} {}", month(st.day.m), st.day.y);
-    let w = ui.p.measure(&title, 14.0, 600) + 34.0;
+    let w = ui.p.measure(&title, 14.0, 600) + if always_month { 4.0 } else { 34.0 };
     let mut t = head.cut_left(w);
-    ui.spot(t.inset(-4.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(st.month);
-    ui.p.icon(g::DOWN, t.cut_right(20.0), 10.0, c.dim);
+    if !always_month {
+        ui.spot(t.inset(-4.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(st.month);
+        ui.p.icon(g::DOWN, t.cut_right(20.0), 10.0, c.dim);
+    }
     ui.text(&title, t, 14.0, 600, c.text);
 
-    let first = if st.month { smooth_core::date::Date::new(st.day.y, st.day.m, 1) } else { st.day }.week_start(monday);
+    let first = if month_view { smooth_core::date::Date::new(st.day.y, st.day.m, 1) } else { st.day }.week_start(monday);
     let names = a.cut_top(22.0).columns(7, 4.0);
     for (i, r) in names.into_iter().enumerate() {
         ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 11.5, 400, c.faint);
     }
-    for week in 0..weeks(st) {
+    for week in 0..weeks_shown(st, month_view) {
         for (i, r) in a.cut_top(40.0).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
             let d = first.add((week * 7 + i) as i64);
             let on = d == st.day;
@@ -361,7 +378,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
             }
             let col = if on {
                 c.on_accent
-            } else if st.month && d.m != st.day.m {
+            } else if month_view && d.m != st.day.m {
                 c.faint
             } else {
                 c.text
@@ -403,4 +420,38 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     a.cut_top(8.0);
     let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
     ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> (State, Ctx) {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, locale: smooth_core::i18n::Locale::En, accent: None };
+        (State::new(Default::default(), look), Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 })
+    }
+
+    #[test]
+    fn the_calendar_panel_always_shows_the_whole_month() {
+        let (mut st, ctx) = state();
+        st.month = false;
+        let collapsed = home_calendar_height(&st);
+        let full = crate::views::size(&st, &smooth_compose::Gfx::fonts().unwrap(), ctx, &What::Calendar).1;
+        assert!(full > collapsed, "calendar panel {full} should be taller than one week {collapsed}");
+        st.month = true;
+        assert_eq!(crate::views::size(&st, &smooth_compose::Gfx::fonts().unwrap(), ctx, &What::Calendar).1, full);
+        assert_eq!(crate::views::title(&st, &What::Calendar), tr("Calendar"));
+    }
+
+    fn home_calendar_height(st: &State) -> f32 {
+        PAD * 2.0 + 34.0 + 22.0 + weeks_shown(st, false) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0
+    }
+
+    #[test]
+    fn the_status_date_opens_the_calendar() {
+        let (st, _) = state();
+        assert_eq!(crate::views::topics(&What::Calendar) & crate::views::topic::AGENDA, crate::views::topic::AGENDA);
+        assert_eq!(crate::overlay::panel_owner(&What::Calendar), None);
+        let _ = st;
+    }
 }

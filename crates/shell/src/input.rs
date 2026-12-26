@@ -353,7 +353,11 @@ impl App {
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
-                self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
+                let menu = match slot {
+                    Slot::Bar(i) => crate::views::bar::menu_of(i),
+                    _ => Menu::Bar,
+                };
+                self.open_menu(What::Menu(menu), self.screens[n].m.id, x, y);
             } else {
                 self.set_field(self.home_field());
             }
@@ -442,7 +446,7 @@ impl App {
                             self.dirty |= topic::SEARCH;
                         }
                         let act = match (&spot.alt, slot) {
-                            (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(Menu::Bar)),
+                            (Act::None, Slot::Bar(i)) if self.is_island(n, slot) => Act::Open(What::Menu(crate::views::bar::menu_of(i))),
                             (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => {
                                 let Some(icon) = self.st.tray.get(*i) else { return };
                                 let pid = smooth_platform::tray::owner_pid(icon);
@@ -453,12 +457,7 @@ impl App {
                         };
                         self.act(act, at);
                     }
-                    Button::Middle => match spot.act {
-                        Act::App(id) if slot == Slot::Bar(Island::Apps) && self.st.cfg.bar.middle_click_closes => self.act(Act::CloseApp(id), at),
-                        Act::App(id) => self.act(Act::NewWindow(id), at),
-                        Act::Window(w) => self.act(Act::CloseWindow(w), at),
-                        _ => {}
-                    },
+                    Button::Middle => self.act(middle_click(slot, &spot.act, self.st.cfg.bar.middle_click_closes), at),
                 }
             }
             Grab::Press { slot, place, .. } => {
@@ -542,6 +541,7 @@ impl App {
                 }
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            Slide::Shadow => self.set(|c| c.look.shadow = v),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
     }
@@ -1253,6 +1253,16 @@ mod tests {
     }
 
     #[test]
+    fn middle_click_on_the_pill_plays_or_pauses() {
+        use smooth_platform::media::Cmd;
+        assert!(matches!(middle_click(Slot::Bar(Island::Pill), &Act::Toggle(What::Home), false), Act::Media(Cmd::Toggle)));
+        assert!(matches!(middle_click(Slot::Bar(Island::Pill), &Act::Toggle(What::Home), true), Act::Media(Cmd::Toggle)));
+        assert!(matches!(middle_click(Slot::Bar(Island::Apps), &Act::App("notes".into()), false), Act::NewWindow(id) if id == "notes"));
+        assert!(matches!(middle_click(Slot::Bar(Island::Apps), &Act::App("notes".into()), true), Act::CloseApp(id) if id == "notes"));
+        assert!(matches!(middle_click(Slot::Bar(Island::Status), &Act::Toggle(What::Calendar), false), Act::None));
+    }
+
+    #[test]
     fn switcher_ignores_still_cursor_until_it_moves() {
         let mut origin = Some((500, 300));
         assert!(!pointer_moved(&mut origin, (500, 300)));
@@ -1261,5 +1271,18 @@ mod tests {
         assert!(pointer_moved(&mut origin, (505, 300)));
         assert_eq!(origin, None);
         assert!(pointer_moved(&mut origin, (500, 300)));
+    }
+}
+
+/// What the middle button does. On the pill it plays or pauses, whatever the pill is showing.
+fn middle_click(slot: Slot, act: &Act, closes: bool) -> Act {
+    if slot == Slot::Bar(Island::Pill) {
+        return Act::Media(smooth_platform::media::Cmd::Toggle);
+    }
+    match act {
+        Act::App(id) if slot == Slot::Bar(Island::Apps) && closes => Act::CloseApp(id.clone()),
+        Act::App(id) => Act::NewWindow(id.clone()),
+        Act::Window(w) => Act::CloseWindow(*w),
+        _ => Act::None,
     }
 }
