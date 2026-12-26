@@ -65,8 +65,6 @@ pub fn draw(ui: &mut Ui) {
     let mut a = ui.p.area().inset(PAD, PAD);
     let mut head = a.cut_top(50.0);
     a.cut_top(12.0);
-    let set = head.cut_right(36.0);
-    ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     if let Some(r) = st.update.newer() {
         let b = head.cut_right(36.0).center(30.0, 30.0);
         ui.p.fill(b, 15.0, c.accent.alpha(0.18));
@@ -160,7 +158,7 @@ fn media(ui: &mut Ui, r: Rect) {
     let mut top = a.cut_top(40.0);
     if t.sources > 1 {
         let b = top.cut_right(30.0);
-        ui.icon_button(rect(b.x, b.y, 28.0, 28.0), g::CAST, tr("Another player"), Act::Media(smooth_platform::media::Cmd::Other));
+        ui.icon_button(rect(b.x, b.y, 28.0, 28.0), g::SWITCH, tr("Another player"), Act::Media(smooth_platform::media::Cmd::Other));
     }
     ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
     ui.text(if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist }, rect(top.x, top.y + 20.0, top.w, 18.0), 12.5, 400, c.dim);

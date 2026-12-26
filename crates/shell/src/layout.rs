@@ -1,5 +1,5 @@
 //! Where the islands of one screen go.
-use crate::state::State;
+use crate::state::{Quick, State};
 use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
@@ -18,7 +18,7 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let order = &st.cfg.bar.order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
-    let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
+    let mut items: Vec<_> = order.iter().filter(|i| **i != Island::Pill || st.cfg.bar.show_hub).map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // The tray island keeps its place while it is on the bar, so its chooser stays reachable with no pinned icons.
     // The apps take what the others leave.
     let n = st.tasks_on(ctx.monitor).len();
@@ -63,10 +63,19 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     placed.into_iter().map(place).collect()
 }
 
+/// The island a quick panel belongs to: the tray chooser belongs to the tray island while that is on the bar.
+pub fn quick_island(q: Quick, present: impl Fn(Island) -> bool) -> Island {
+    if q == Quick::Tray && present(Island::Tray) {
+        Island::Tray
+    } else {
+        Island::Status
+    }
+}
+
 /// Keep the whole row clear, even when a notification makes the pill taller.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
-    let inset = MARGIN + bar::pill_height(st) + gap;
+    let inset = MARGIN + if st.cfg.bar.show_hub { bar::pill_height(st) } else { bar::H } + gap;
     let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
     let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
     let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
@@ -134,6 +143,18 @@ mod tests {
         assert!(width > 42.0 && width <= ctx.w * 0.2);
     }
 
+    #[test]
+    fn hiding_hub_keeps_other_islands_and_restores_order() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        let before = islands(&st, &sh, &mut ctx, None);
+        st.cfg.bar.show_hub = false;
+        let hidden = islands(&st, &sh, &mut ctx, None);
+        assert!(!hidden.iter().any(|p| p.0 == Island::Pill));
+        assert_eq!(hidden.iter().map(|p| p.0).collect::<Vec<_>>(), before.iter().filter(|p| p.0 != Island::Pill).map(|p| p.0).collect::<Vec<_>>());
+        st.cfg.bar.show_hub = true;
+        assert_eq!(islands(&st, &sh, &mut ctx, None), before);
+    }
     #[test]
     fn neighbours_make_room_for_an_open_panel() {
         let sh = shared();
@@ -203,6 +224,44 @@ mod tests {
         }
     }
     #[test]
+    fn the_tray_chooser_opens_above_the_tray_island() {
+        let sh = shared();
+        for (w, h) in [(1920.0, 1080.0), (1366.0, 768.0), (800.0, 600.0)] {
+            let (mut ctx, mut st) = screen(w, h);
+            st.cfg.bar.order = vec![Island::Pill, Island::Tray, Island::Apps, Island::Status];
+            st.cfg.bar.toggle_tray_pin("app:chat:1");
+            for edge in [Edge::Bottom, Edge::Top] {
+                st.cfg.bar.edge = edge;
+                let row = islands(&st, &sh, &mut ctx, None);
+                let tray = row.iter().find(|i| i.0 == Island::Tray).expect("tray island").1;
+                let status = row.iter().find(|i| i.0 == Island::Status).expect("status island").1;
+                assert!((tray.cx() - status.cx()).abs() > 1.0);
+                let present = |i: Island| row.iter().any(|p| p.0 == i);
+                let size = (384.0, 300.0);
+                let anchor = |q| row.iter().find(|p| p.0 == quick_island(q, present)).unwrap().1;
+                assert_eq!(quick_island(Quick::Tray, present), Island::Tray);
+                let r = popover(&st, ctx, anchor(Quick::Tray), size);
+                let clamped = r.x <= MARGIN + 0.01 || r.right() >= w - MARGIN - 0.01;
+                assert!((r.cx() - tray.cx()).abs() < 1.0 || clamped, "{r:?} not over tray {tray:?} on {w}x{h} {edge:?}");
+                assert!((r.cx() - status.cx()).abs() > 1.0 || clamped, "{r:?} still over status {status:?}");
+                assert!(r.x >= MARGIN && r.right() <= w - MARGIN && r.y >= MARGIN && r.bottom() <= h - MARGIN, "{r:?}");
+                for (_, island) in &row {
+                    match edge {
+                        Edge::Bottom => assert!(r.bottom() + 10.0 <= island.y),
+                        Edge::Top => assert!(r.y >= island.bottom() + 10.0),
+                    }
+                }
+                for q in [Quick::Main, Quick::Wifi, Quick::Bluetooth, Quick::Sound, Quick::Power] {
+                    assert_eq!(quick_island(q, present), Island::Status, "{q:?}");
+                    assert_eq!(popover(&st, ctx, anchor(q), size), popover(&st, ctx, status, size));
+                }
+                // Without the tray island the chooser falls back to the status island.
+                assert_eq!(quick_island(Quick::Tray, |_| false), Island::Status);
+                assert_eq!(quick_island(Quick::Tray, |i| i != Island::Tray), Island::Status);
+            }
+        }
+    }
+    #[test]
     fn panels_and_menus_stay_on_the_screen() {
         let (ctx, st) = screen(1366.0, 768.0);
         for x in [0.0, 700.0, 1366.0] {
@@ -210,6 +269,21 @@ mod tests {
             assert!(r.x >= MARGIN && r.right() <= ctx.w - MARGIN && r.y >= MARGIN && r.bottom() < 720.0);
             let r = at(&st, ctx, x, 767.0, (200.0, 300.0));
             assert!(r.x >= MARGIN && r.right() <= ctx.w - MARGIN && r.bottom() <= ctx.h);
+        }
+    }
+
+    #[test]
+    fn all_islands_share_resting_height_46_and_radius_23() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.order = vec![Island::Pill, Island::Apps, Island::Memory, Island::Ime, Island::Desktop, Island::Tray, Island::Status];
+        let placed = islands(&st, &sh, &mut ctx, None);
+        assert_eq!(bar::H, 46.0);
+        assert_eq!(bar::PILL_H, 46.0);
+        assert_eq!(bar::ISLAND_RADIUS, 23.0);
+        for (island, r) in &placed {
+            assert_eq!(r.h, 46.0, "{island:?} resting height != 46.0");
+            assert_eq!(crate::views::radius(&crate::state::What::Island(*island), r.h), 23.0, "{island:?} radius != 23.0");
         }
     }
 }

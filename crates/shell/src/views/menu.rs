@@ -1,4 +1,5 @@
 //! Right-click menus.
+use crate::islands::{category_name, close_label_of, settings_label_of, settings_page_of, IslandCategory};
 use crate::search;
 use crate::state::*;
 use crate::ui::*;
@@ -60,7 +61,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::CLOSE, if windows > 1 { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
                 // Explorer is also the desktop.
                 if !id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER) {
-                    v.push(bad(g::STOP, tr("End task"), Act::EndTask(id.clone())));
+                    v.push(bad(g::KILL, tr("Kill process"), Act::EndTask(id.clone())));
                 }
             }
             v
@@ -87,7 +88,8 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Bar => bar_menu(st, i, None),
         Menu::Status => status_menu(i),
-        Menu::Main => main_menu(i),
+        Menu::Docker => island_main_menu(i, Island::Apps),
+        Menu::Hub => island_main_menu(i, Island::Pill),
         Menu::Island(island) => bar_menu(st, i, Some(*island)),
         Menu::WinX => winx(i),
         Menu::Power => vec![
@@ -171,16 +173,17 @@ fn bar_menu(st: &State, i: impl Fn(char, &str, Act) -> Option<Item>, island: Opt
     if st.update.newer().is_some() {
         v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
     }
-    v.extend([
-        i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
-        i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
-        None,
-        i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
-        i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
-        None,
-    ]);
+    if let Some(island) = island {
+        let label = settings_label_of(island);
+        v.push(i(g::SETTINGS, &label, Act::Open(What::Settings(settings_page_of(island)))));
+    } else {
+        v.push(i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))));
+        v.push(i(g::APPS, category_name(IslandCategory::Plugins), Act::Open(What::Settings(Page::Plugins))));
+    }
+    v.extend([None, i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())), i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer), None]);
     if let Some(island) = island.filter(|island| !island.fixed()) {
-        v.push(i(g::HIDE, tr("Close this island"), Act::Set(std::rc::Rc::new(move |c| c.bar.order.retain(|x| *x != island)))));
+        let close = close_label_of(island);
+        v.push(i(g::HIDE, &close, Act::Set(std::rc::Rc::new(move |c| c.bar.order.retain(|x| *x != island)))));
     } else if v.last().is_some_and(|row| row.is_none()) {
         // No bar menu offers Quit: it is easy to hit by accident. Settings → About still has it.
         v.pop();
@@ -217,6 +220,7 @@ fn winx(i: impl Fn(char, &str, Act) -> Option<Item>) -> Vec<Option<Item>> {
         i(g::FOLDER, tr("File Explorer"), Act::Url("explorer.exe".into())),
         i(g::SEARCH, tr("Run"), Act::Url("shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}".into())),
         None,
+        i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
         i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
         i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
         i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
@@ -224,53 +228,96 @@ fn winx(i: impl Fn(char, &str, Act) -> Option<Item>) -> Vec<Option<Item>> {
 }
 
 fn status_menu(i: impl Fn(char, &str, Act) -> Option<Item>) -> Vec<Option<Item>> {
+    let label = settings_label_of(Island::Status);
     vec![
         i(g::SPEAKER, tr("Sound settings"), Act::Url("ms-settings:sound".into())),
         i(g::NETWORK, tr("Network settings"), Act::Url("ms-settings:network".into())),
         i(g::CLOCK, tr("Adjust date and time"), Act::Url("ms-settings:dateandtime".into())),
         None,
-        i(g::SETTINGS, tr("Smooth settings"), Act::Open(What::Settings(Page::General))),
+        i(g::SETTINGS, &label, Act::Open(What::Settings(settings_page_of(Island::Status)))),
     ]
 }
 
-fn main_menu(i: impl Fn(char, &str, Act) -> Option<Item>) -> Vec<Option<Item>> {
-    vec![
+fn island_main_menu(i: impl Fn(char, &str, Act) -> Option<Item>, island: Island) -> Vec<Option<Item>> {
+    let label = settings_label_of(island);
+    let mut rows = vec![
         i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
         i(g::SCREEN, tr("Show desktop"), Act::ShowDesktop),
         None,
-        i(g::APPS, tr("Islands"), Act::Open(What::Settings(Page::Bar))),
-        i(g::SETTINGS, tr("Smooth settings"), Act::Open(What::Settings(Page::General))),
-    ]
+        i(g::APPS, category_name(IslandCategory::Plugins), Act::Open(What::Settings(Page::Plugins))),
+        i(g::SETTINGS, &label, Act::Open(What::Settings(settings_page_of(island)))),
+    ];
+    if island == Island::Pill {
+        rows.push(None);
+        rows.push(i(g::HIDE, &close_label_of(island), Act::Set(std::rc::Rc::new(|c| c.bar.show_hub = false))));
+    }
+    rows
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smooth_core::i18n::{set_locale, Locale};
 
-    fn labels(m: &Menu) -> Vec<String> {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, locale: smooth_core::i18n::Locale::En, accent: None };
-        let st = State::new(Default::default(), look);
-        items(&st, 0, m).into_iter().map(|row| row.map_or("|".into(), |row| row.label)).collect()
+    fn state(locale: Locale) -> State {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, locale, accent: None };
+        State::new(Default::default(), look)
+    }
+
+    fn rows(m: &Menu, locale: Locale) -> Vec<Option<Item>> {
+        set_locale(locale);
+        items(&state(locale), 0, m)
+    }
+
+    fn labels(m: &Menu, locale: Locale) -> Vec<String> {
+        rows(m, locale).into_iter().map(|row| row.map_or("|".into(), |row| row.label)).collect()
     }
 
     #[test]
     fn bar_menus_never_offer_quit() {
+        let _g = crate::islands::tests::locale_guard();
+        set_locale(Locale::En);
         let quit = tr("Quit");
-        for m in [Menu::Bar, Menu::Status, Menu::Main, Menu::WinX, Menu::Island(Island::Ime), Menu::Island(Island::Tray), Menu::Island(Island::Status)] {
-            let rows = labels(&m);
-            assert!(!rows.iter().any(|l| l == quit), "{m:?} offers Quit: {rows:?}");
-            assert!(rows.last().is_some_and(|l| l != "|"), "{m:?} ends with a separator: {rows:?}");
+        for m in [Menu::Bar, Menu::Status, Menu::Docker, Menu::Hub, Menu::WinX, Menu::Island(Island::Ime), Menu::Island(Island::Tray), Menu::Island(Island::Status)] {
+            let list = labels(&m, Locale::En);
+            assert!(!list.iter().any(|l| l == quit), "{m:?} offers Quit: {list:?}");
+            assert!(list.last().is_some_and(|l| l != "|"), "{m:?} ends with a separator: {list:?}");
         }
     }
 
     #[test]
-    fn fixed_panels_have_their_own_menus() {
-        assert_eq!(labels(&Menu::Status), [tr("Sound settings"), tr("Network settings"), tr("Adjust date and time"), "|", tr("Smooth settings")]);
-        assert_eq!(labels(&Menu::Main), [tr("Task Manager"), tr("Show desktop"), "|", tr("Islands"), tr("Smooth settings")]);
-        assert_eq!(labels(&Menu::Island(Island::Ime)).last().map(String::as_str), Some(tr("Close this island")));
+    fn winx_menu_offers_lock_settings_and_power() {
+        let _g = crate::islands::tests::locale_guard();
+        let list = labels(&Menu::WinX, Locale::En);
+        assert!(list.iter().any(|l| l == tr("Lock")));
+        assert!(list.iter().any(|l| l == tr("Settings")));
+        assert!(list.iter().any(|l| l == tr("Shut down")));
+    }
+
+    #[test]
+    fn every_island_menu_deep_links_settings_and_names_close_target() {
+        let _g = crate::islands::tests::locale_guard();
+        assert_eq!(crate::views::bar::menu_of(Island::Apps), Menu::Docker);
+        assert_eq!(crate::views::bar::menu_of(Island::Pill), Menu::Hub);
         assert_eq!(crate::views::bar::menu_of(Island::Status), Menu::Status);
-        assert_eq!(crate::views::bar::menu_of(Island::Pill), Menu::Main);
-        assert_eq!(crate::views::bar::menu_of(Island::Apps), Menu::Main);
-        assert_eq!(crate::views::bar::menu_of(Island::Ime), Menu::Island(Island::Ime));
+        assert_eq!(crate::views::bar::menu_of(Island::Tray), Menu::Island(Island::Tray));
+        assert_eq!(crate::views::bar::menu_of(Island::Memory), Menu::Island(Island::Memory));
+
+        let opens_page = |m: &Menu, expected: Page| rows(m, Locale::ZhCn).into_iter().flatten().any(|row| matches!(row.act, Act::Open(What::Settings(p)) if p == expected));
+        assert!(opens_page(&Menu::Docker, Page::Docker));
+        assert!(opens_page(&Menu::Hub, Page::Hub));
+        assert!(opens_page(&Menu::Status, Page::Status));
+        assert!(opens_page(&Menu::Island(Island::Tray), Page::Tray));
+        assert!(opens_page(&Menu::Island(Island::Memory), Page::Plugins));
+        assert!(opens_page(&Menu::Island(Island::Ime), Page::Plugins));
+
+        assert_eq!(labels(&Menu::Docker, Locale::ZhCn).last().map(String::as_str), Some("Docker岛设置"));
+        assert_eq!(labels(&Menu::Hub, Locale::ZhCn).last().map(String::as_str), Some("关闭综合岛"));
+        assert_eq!(labels(&Menu::Status, Locale::ZhCn).last().map(String::as_str), Some("状态岛设置"));
+        assert_eq!(labels(&Menu::Island(Island::Tray), Locale::ZhCn).last().map(String::as_str), Some("关闭托盘岛"));
+        assert_eq!(labels(&Menu::Island(Island::Memory), Locale::ZhCn).last().map(String::as_str), Some("关闭内存岛"));
+        assert_eq!(labels(&Menu::Island(Island::Ime), Locale::ZhCn).last().map(String::as_str), Some("关闭输入法岛"));
+        assert_eq!(labels(&Menu::Island(Island::Desktop), Locale::ZhCn).last().map(String::as_str), Some("关闭显示桌面岛"));
+        set_locale(Locale::En);
     }
 }

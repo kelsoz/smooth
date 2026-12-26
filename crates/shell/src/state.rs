@@ -43,6 +43,8 @@ pub enum What {
     Windows(String),
     /// One of them, taken from there by the pointer.
     Carried(isize),
+    /// A tray icon being dragged across the bar and Background apps.
+    CarriedTray(String),
     Menu(Menu),
     Tip(String),
     Settings(Page),
@@ -69,8 +71,10 @@ pub enum Menu {
     Bar,
     /// The time, network and volume panel.
     Status,
-    /// The main pill and the apps area.
-    Main,
+    /// The core taskbar apps island (Docker island).
+    Docker,
+    /// The main pill / hub island.
+    Hub,
     /// The same menu as the bar, for one island that can be taken off it.
     Island(Island),
     Power,
@@ -85,18 +89,41 @@ pub enum Menu {
 pub enum Page {
     General,
     Look,
-    Bar,
-    Home,
-    Search,
-    Alerts,
+    Docker,
+    Hub,
+    Status,
+    Tray,
+    Plugins,
     Keys,
-    Ai,
-    Feeds,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 10] = [Page::General, Page::Look, Page::Docker, Page::Hub, Page::Status, Page::Tray, Page::Plugins, Page::Keys, Page::Privacy, Page::About];
+}
+
+/// Where a tray icon drag started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayFrom {
+    /// Started on a pinned icon in the tray island on the bar.
+    Bar,
+    /// Started on an icon in the Background apps grid.
+    Overflow,
+}
+
+/// Live state of a tray icon being dragged by the pointer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrayDrag {
+    pub key: String,
+    pub from: TrayFrom,
+    /// Pointer position on the desktop, in physical pixels.
+    pub at: (i32, i32),
+    /// Target insertion slot on the tray island when hovering over it.
+    pub bar_slot: Option<usize>,
+    /// Whether the pointer is hovering over the expand/collapse button.
+    pub over_expand: bool,
+    /// Whether the pointer is hovering over the Background apps popover.
+    pub over_overflow: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -129,7 +156,6 @@ pub enum Field {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
     Volume,
-    Brightness(isize),
     App(String),
     Seek,
     Tint,
@@ -382,7 +408,6 @@ pub struct State {
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
-    pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
     pub in_use: os::privacy::InUse,
@@ -401,6 +426,7 @@ pub struct State {
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
+    pub tray_drag: Option<TrayDrag>,
 
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
@@ -476,7 +502,6 @@ impl State {
             mixer: false,
             net: Default::default(),
             battery: None,
-            screens: vec![],
             mode: None,
             plans: vec![],
             in_use: Default::default(),
@@ -491,6 +516,7 @@ impl State {
             shot: None,
             volume_until: None,
             tray: vec![],
+            tray_drag: None,
             weather: None,
             towns: vec![],
             events: vec![],

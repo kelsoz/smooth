@@ -189,6 +189,8 @@ pub struct Look {
 pub struct Bar {
     pub edge: Edge,
     pub order: Vec<Island>,
+    /// Keep the hub's position while allowing it to be hidden.
+    pub show_hub: bool,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -217,12 +219,25 @@ impl Bar {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
         } else {
-            self.tray_pins.push(key.to_owned());
-            if !self.order.contains(&Island::Tray) {
-                let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
-                self.order.insert(at, Island::Tray);
-            }
+            let at = self.tray_pins.len();
+            self.pin_tray_at(key, at);
         }
+    }
+
+    /// Pin or reorder a tray icon at a given slot index, making sure the tray island is on the bar.
+    pub fn pin_tray_at(&mut self, key: &str, index: usize) {
+        self.tray_pins.retain(|k| k != key);
+        let at = index.min(self.tray_pins.len());
+        self.tray_pins.insert(at, key.to_owned());
+        if !self.order.contains(&Island::Tray) {
+            let pos = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
+            self.order.insert(pos, Island::Tray);
+        }
+    }
+
+    /// Remove a tray icon from the pinned list so it returns to Background apps.
+    pub fn unpin_tray(&mut self, key: &str) {
+        self.tray_pins.retain(|k| k != key);
     }
 }
 
@@ -344,6 +359,7 @@ impl Default for Bar {
         Self {
             edge: Edge::Bottom,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            show_hub: true,
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -556,6 +572,16 @@ mod tests {
         assert_eq!(Config::parse("[look]\nshadow = -1.0\n").look.shadow, 0.0);
         assert_eq!(Config::parse("[look]\nshadow = nan\n").look.shadow, 0.55);
         assert_eq!(Config::parse("[look]\nshadow = inf\n").look.shadow, 0.55);
+    }
+    #[test]
+    fn hub_visibility_preserves_its_position_and_defaults_on() {
+        let mut c = Config::parse("[bar]\norder = [\"status\", \"pill\", \"apps\"]");
+        assert!(c.bar.show_hub);
+        let order = c.bar.order.clone();
+        c.bar.show_hub = false;
+        let c = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert!(!c.bar.show_hub);
+        assert_eq!(c.bar.order, order);
     }
     #[test]
     fn ime_island_round_trips_and_stays_optional() {

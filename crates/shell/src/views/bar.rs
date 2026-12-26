@@ -11,8 +11,10 @@ use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, tr, weekday_short};
 use smooth_core::{rect, Rect};
 
-pub const H: f32 = 40.0;
+pub const H: f32 = 46.0;
 pub const PILL_H: f32 = 46.0;
+/// Uniform corner radius for every island on the bar (full half-height capsule at 46 px).
+pub const ISLAND_RADIUS: f32 = H / 2.0;
 pub const SLOT: f32 = 42.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -71,7 +73,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
     let sh = ui.p.shared();
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
-        let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
+        let s = ui.spot(a, &whole.0, (a.h / 2.0).min(ISLAND_RADIUS), whole.1);
         s.alt = Act::Open(What::Menu(menu_of(i)));
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
@@ -238,44 +240,96 @@ pub fn battery_glyph(b: &smooth_platform::power::Battery) -> char {
     }
 }
 
+fn status_date(day: Date) -> String {
+    format!("{:04}/{:02}/{:02} | {}", day.y, day.m, day.d, weekday_short(day.weekday()))
+}
+
+#[test]
+fn chinese_status_date_is_padded_and_has_the_actual_weekday() {
+    let _guard = crate::islands::tests::locale_guard();
+    smooth_core::i18n::set_locale(smooth_core::i18n::Locale::ZhCn);
+    assert_eq!(status_date(Date::new(2026, 12, 26)), "2026/12/26 | 周六");
+    assert_eq!(status_date(Date::new(2026, 12, 6)), "2026/12/06 | 周日");
+    smooth_core::i18n::set_locale(smooth_core::i18n::Locale::En);
+}
+
 fn pinned_tray(st: &State) -> impl Iterator<Item = usize> + '_ {
     st.cfg.bar.tray_pins.iter().filter_map(|key| st.tray.iter().position(|t| t.available() && t.pin_key == *key))
 }
 
-/// Right-click on an island that can leave the bar offers to close that island.
+/// Right-click on an island opens its category-specific menu and Settings page.
 pub fn menu_of(i: Island) -> Menu {
     match i {
         Island::Status => Menu::Status,
-        Island::Pill | Island::Apps => Menu::Main,
+        Island::Apps => Menu::Docker,
+        Island::Pill => Menu::Hub,
         i if i.fixed() => Menu::Bar,
         i => Menu::Island(i),
     }
 }
 
+pub const TRAY_FIRST_ICON: f32 = 35.0;
+
+/// Live pinned layout. Keep an origin gap while an icon is lifted from the bar,
+/// even when the pointer is outside. Neighbour islands only resize after a drop.
+pub fn tray_slots(st: &State, ctx: Ctx) -> (Vec<usize>, usize, Option<usize>) {
+    let drag = st.tray_drag.as_ref();
+    let mut pins: Vec<_> = pinned_tray(st).collect();
+    let mut gap = drag.and_then(|d| d.bar_slot);
+    if let Some(d) = drag {
+        if let Some(origin) = pins.iter().position(|&i| st.tray[i].pin_key == d.key) {
+            pins.remove(origin);
+            gap = gap.or(Some(origin));
+        }
+    }
+    let slots = ((ctx.w * 0.18 / super::quick::TRAY_PITCH) as usize).max(2);
+    let total = pins.len() + gap.is_some() as usize;
+    let visible = if total > slots { slots.saturating_sub(1 + gap.is_some() as usize).min(pins.len()) } else { pins.len() };
+    (pins, visible, gap.map(|idx| idx.min(visible)))
+}
+
 fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
-    let pins: Vec<_> = pinned_tray(st).collect();
-    let slots = ((ctx.w * 0.18 / 32.0) as usize).max(2);
-    let visible = if pins.len() > slots { slots - 1 } else { pins.len() };
-    f.gap(4.0);
-    f.add(26.0, |ui, r| {
-        let q = r.center(24.0, 24.0);
-        ui.p.icon(g::LEFT, q, 11.0, ui.c.dim);
-        let s = ui.spot(q, tr("Choose tray icons"), 12.0, Act::Open(What::Quick(Quick::Tray)));
-        s.tip = Some(tr("Choose tray icons").into());
+    let drag = st.tray_drag.as_ref();
+    let (pins, visible, gap_at) = tray_slots(st, ctx);
+    let highlight_expand = drag.is_some_and(|d| d.from == TrayFrom::Bar && d.over_expand);
+
+    f.gap(5.0);
+    f.add(28.0, |ui, r| {
+        let q = r.center(28.0, 28.0);
+        if highlight_expand {
+            ui.p.fill(q, 14.0, ui.c.accent.alpha(0.26));
+            ui.p.stroke(q.inset(0.75, 0.75), 13.25, 1.5, ui.c.accent.alpha(0.7));
+        }
+        ui.p.icon(if st.cfg.bar.edge == smooth_core::config::Edge::Bottom { g::UP } else { g::DOWN }, q, 11.0, if highlight_expand { ui.c.accent } else { ui.c.dim });
+        let s = ui.spot(q, tr("Background apps"), 14.0, Act::Open(What::Quick(Quick::Tray)));
+        s.tip = Some(tr("Background apps").into());
         s.alt = Act::Open(What::Menu(Menu::Island(Island::Tray)));
+        s.drag = Some(super::quick::TRAY_EXPAND.into());
     });
     f.gap(2.0);
-    for &i in &pins[..visible] {
-        f.add(32.0, |ui, r| super::quick::tray_icon(ui, i, r.center(32.0, 32.0)));
+    for idx in 0..=visible {
+        if gap_at == Some(idx) {
+            f.add(super::quick::TRAY_PITCH, |ui, r| {
+                let q = r.center(28.0, 28.0);
+                if drag.is_some_and(|d| d.bar_slot.is_some()) {
+                    ui.p.fill(q, 11.0, ui.c.accent.alpha(0.20));
+                    ui.p.stroke(q.inset(0.75, 0.75), 10.25, 1.5, ui.c.accent.alpha(0.65));
+                }
+            });
+        }
+        if idx < visible {
+            let i = pins[idx];
+            f.add(super::quick::TRAY_PITCH, |ui, r| super::quick::tray_icon_sprite(ui, i, r.center(super::quick::TRAY_PITCH, super::quick::TRAY_PITCH), "tray-bar:"));
+        }
     }
     if visible < pins.len() {
         f.add(36.0, |ui, r| {
-            let q = r.center(36.0, 32.0);
+            let q = r.center(36.0, 34.0);
             ui.center(&format!("+{}", pins.len() - visible), q, 12.0, 600, ui.c.dim);
-            ui.spot(q, tr("In the background"), 11.0, Act::Open(What::Quick(Quick::Main)));
+            ui.spot(q, tr("Background apps"), 12.0, Act::Open(What::Quick(Quick::Tray)));
         });
     }
-    f.gap(5.0);
+    f.gap(6.0);
 }
 
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
@@ -311,7 +365,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.gap(9.0);
                 let r = rect(from, 4.0, f.x - from, f.h - 8.0);
                 if let Some(ui) = &mut f.ui {
-                    let s = ui.spot(r, label, 16.0, act);
+                    let s = ui.spot(r, label, (f.h - 8.0) / 2.0, act);
                     s.alt = Act::Open(What::Menu(Menu::Status));
                     s.detail = detail;
                 }
@@ -345,7 +399,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             });
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
             chunk(f, tr("Calendar"), now, Act::Toggle(What::Calendar), &mut |f| {
-                f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
+                f.text(&status_date(day), 13.0, 400, c.dim);
                 f.gap(7.0);
                 f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
             });
@@ -494,7 +548,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let icon = st.cfg.bar.icon_size;
     f.gap(5.0);
     f.add(SLOT, |ui, r| {
-        let a = r.center(36.0, 32.0);
+        let a = r.center(38.0, 38.0);
         ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });
         let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
         s.alt = Act::Open(What::Menu(Menu::WinX));
@@ -508,12 +562,12 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
             let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"], "个窗口")) };
-            let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
+            let s = ui.spot(r.center(38.0, 38.0), &format!("{name}{open}"), 13.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = Some(name.clone());
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
-            let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
+            let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 2.0, icon, icon);
             let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
             let draw = match ui.st.icon(key) {
                 Some(b) => Drawn::Icon(b, 1.0),

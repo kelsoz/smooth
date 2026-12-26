@@ -215,6 +215,12 @@ impl App {
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
                 self.dismiss(id);
+                // A tray balloon is shown with id 0; the same message may also sit in the list under its own id.
+                if id == 0 {
+                    if let Some(n) = &note {
+                        self.dismiss_same(n);
+                    }
+                }
                 match note {
                     Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
                     Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
@@ -479,12 +485,20 @@ impl App {
     fn dismiss(&mut self, id: u32) {
         if id != 0 {
             let _ = self.to.notes.send(notify::Cmd::Remove(id));
+            self.dismissed.insert(id);
             self.st.notes.retain(|n| n.id != id);
         }
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
             self.st.toast = None;
         }
         self.dirty |= topic::NOTES;
+    }
+    /// Remove list entries that say the same thing as a notification that has no id of its own.
+    fn dismiss_same(&mut self, note: &notify::Note) {
+        let same: Vec<u32> = self.st.notes.iter().filter(|n| same_message(n, note)).map(|n| n.id).collect();
+        for id in same {
+            self.dismiss(id);
+        }
     }
     fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
         // Keyboard users can have their pointer on an entirely different monitor.
@@ -664,5 +678,28 @@ mod task_manager_tests {
             assert_eq!(got, "taskmgr.exe");
         }
         assert_eq!(task_manager("https://example.com"), "https://example.com");
+    }
+}
+
+/// Whether two notifications carry the same message from the same app.
+fn same_message(a: &notify::Note, b: &notify::Note) -> bool {
+    let same_app = (!a.aumid.is_empty() && a.aumid.eq_ignore_ascii_case(&b.aumid)) || (!a.app.is_empty() && a.app == b.app);
+    same_app && a.title.trim() == b.title.trim() && a.body.trim() == b.body.trim()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(id: u32, aumid: &str, title: &str, body: &str) -> notify::Note {
+        notify::Note { id, app: String::new(), aumid: aumid.into(), title: title.into(), body: body.into(), at: 0, face: None, link: None }
+    }
+
+    #[test]
+    fn a_balloon_matches_the_same_message_in_the_list() {
+        let balloon = note(0, "Chat", "Alice", "Hello");
+        assert!(same_message(&note(7, "chat", "Alice", "Hello"), &balloon));
+        assert!(!same_message(&note(8, "chat", "Alice", "Other"), &balloon));
+        assert!(!same_message(&note(9, "mail", "Alice", "Hello"), &balloon));
     }
 }

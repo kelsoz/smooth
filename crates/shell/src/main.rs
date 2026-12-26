@@ -7,6 +7,7 @@ mod guard;
 mod icons;
 mod input;
 mod install;
+mod islands;
 mod jobs;
 mod layout;
 mod overlay;

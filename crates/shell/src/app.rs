@@ -127,7 +127,6 @@ pub struct Services {
     pub media: Sender<media::Cmd>,
     pub net: Sender<net::Cmd>,
     pub notes: Sender<notify::Cmd>,
-    pub light: Sender<power::Cmd>,
     pub stats: Sender<Option<bool>>,
     pub clips: Sender<()>,
     pub loader: Loader,
@@ -198,6 +197,8 @@ pub struct App {
     used: (String, i64),
     /// The last notification shown, and when.
     said: (String, Instant),
+    /// Notifications dismissed in Smooth that Windows may still list for a while.
+    pub(crate) dismissed: std::collections::HashSet<u32>,
     /// How many times in a row the screens could not be set up.
     failed: u32,
     pub tray_click: Option<(usize, Instant)>,
@@ -252,7 +253,6 @@ impl App {
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net)),
             notes: notify::start(link.post(Msg::Notes)),
-            light: power::brightness(link.post(Msg::Screens)),
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
@@ -297,6 +297,7 @@ impl App {
             listening: false,
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
+            dismissed: Default::default(),
             failed: 0,
             tray_click: None,
             starting: vec![],
@@ -697,7 +698,7 @@ impl App {
                     return;
                 }
                 // Clicking anywhere else closes what is open.
-                if !on && !self.soft && self.shown.panel.is_some() && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_))) {
+                if !on && !self.soft && closes_on_focus_loss(self.panel()) {
                     self.close(false);
                 } else if !on {
                     self.close_menu();
@@ -897,12 +898,6 @@ impl App {
                 if st.net != n {
                     st.net = n;
                     self.dirty |= topic::NET;
-                }
-            }
-            Msg::Screens(v) => {
-                if !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
-                    st.screens = v;
-                    self.dirty |= topic::SOUND;
                 }
             }
             Msg::InUse(v) => {
@@ -1173,7 +1168,6 @@ impl App {
             return;
         }
         self.start_over();
-        let _ = self.to.light.send(power::Cmd::Refresh);
     }
     pub fn start_over(&mut self) {
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
@@ -1381,7 +1375,9 @@ impl App {
             }
             let s = &self.screens[n];
             let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what));
-            let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
+            let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c))
+                || self.st.tray_drag.as_ref().is_some_and(|d| s.concerns_tray(d))
+                || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
             // A screenshot preview can float above the pill while the other islands stay hidden.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
@@ -1392,7 +1388,7 @@ impl App {
                 revealed: self.revealed == Some(id),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
-                news: pointed || shot || self.news(full),
+                news: self.st.cfg.bar.show_hub && (pointed || shot || self.news(full)),
             });
             if s.side != side {
                 let from = self.along(&self.screens[n]);
@@ -1490,7 +1486,11 @@ impl App {
         });
         let island = match &what {
             What::Widget(i) => *i,
-            What::Weather | What::Calendar | What::Quick(_) => Island::Status,
+            What::Quick(q) => {
+                let s = self.screen(monitor);
+                crate::layout::quick_island(*q, |i| s.is_some_and(|s| s.island(i).is_some()))
+            }
+            What::Weather | What::Calendar => Island::Status,
             What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
@@ -1498,11 +1498,11 @@ impl App {
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
             if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {
-                return s.island(island).or_else(|| s.island(Island::Pill));
+                return s.island(island).or_else(|| s.island(Island::Pill)).or_else(|| s.island(Island::Apps));
             }
             // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.
             let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
-            let bar = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill)))?;
+            let bar = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill))).or_else(|| s.surface(Slot::Bar(Island::Apps)))?;
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
@@ -1563,7 +1563,6 @@ impl App {
             What::Quick(q) => {
                 self.st.mode = power::mode();
                 self.st.plans = power::plans();
-                let _ = self.to.light.send(power::Cmd::Refresh);
                 match q {
                     Quick::Wifi | Quick::Bluetooth => {
                         self.forget_password();
@@ -1659,7 +1658,9 @@ impl App {
             notify::Event::Denied => self.st.notes_denied = true,
             notify::Event::All(v, new) => {
                 self.st.notes_denied = false;
-                self.st.notes = v;
+                // Forget dismissals Windows has caught up with, and keep hiding the ones it still lists.
+                self.dismissed.retain(|id| v.iter().any(|n| n.id == *id));
+                self.st.notes = v.into_iter().filter(|n| !self.dismissed.contains(&n.id)).collect();
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
@@ -2073,4 +2074,25 @@ pub fn start(run: Run) -> Result<()> {
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     App::new(run)?.main_loop();
     Ok(())
+}
+
+/// Clicking anywhere else closes what is open, except the panels that are windows of their own.
+fn closes_on_focus_loss(panel: Option<&What>) -> bool {
+    panel.is_some() && !matches!(panel, Some(What::Switcher | What::Welcome(_) | What::Settings(_)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_stays_open_when_it_loses_focus() {
+        assert!(!closes_on_focus_loss(Some(&What::Settings(Page::General))));
+        assert!(!closes_on_focus_loss(Some(&What::Settings(Page::Docker))));
+        assert!(!closes_on_focus_loss(Some(&What::Switcher)));
+        assert!(!closes_on_focus_loss(None));
+        for what in [What::Home, What::Calendar, What::Start, What::Quick(Quick::Main), What::Quick(Quick::Tray), What::Quick(Quick::Sound)] {
+            assert!(closes_on_focus_loss(Some(&what)), "{what:?}");
+        }
+    }
 }

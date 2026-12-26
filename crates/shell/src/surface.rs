@@ -502,7 +502,12 @@ impl Page {
             self.sprites.insert(s.key.clone(), live);
         }
         let out = cx.motion.popover();
-        for (_, l) in old {
+        for (key, l) in old {
+            if cx.st.tray_drag.as_ref().is_some_and(|d| key.strip_prefix("tray-bar:").or_else(|| key.strip_prefix("tray-grid:")) == Some(d.key.as_str())) {
+                // A carried icon owns the picture immediately; don't fade a second copy in its old slot.
+                if let Some((holder, _)) = &l.pic { kids.Remove(holder)?; }
+                continue;
+            }
             let v: Visual = match (&l.pic, &l.dot) {
                 (Some((holder, l)), _) => {
                     zoom(&l.visual, None, 0.4, out)?;

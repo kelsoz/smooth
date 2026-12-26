@@ -46,10 +46,10 @@ pub struct Cargo {
 
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
-    if st.cfg.bar.floating_panels {
+    if st.cfg.bar.floating_panels || *w == What::Quick(Quick::Tray) {
         None
     } else {
-        panel_owner(w)
+        panel_owner(w).filter(|i| *i != Island::Pill || st.cfg.bar.show_hub)
     }
 }
 
@@ -57,6 +57,7 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
         What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Quick(Quick::Tray) => Some(Island::Tray),
         What::Quick(_) => Some(Island::Status),
         _ => None,
     }
@@ -155,6 +156,8 @@ pub struct Overlay {
     tip: Option<Surface>,
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
     cargo: Option<Surface>,
+    /// The floating tray icon chip that follows the pointer while dragging.
+    tray_cargo: Option<Surface>,
     target: Option<[Frame; 2]>,
     leaving: Vec<(Surface, Option<Carrier>)>,
     /// Drag previews fading out after a drop, and when to remove them.
@@ -219,6 +222,7 @@ impl Overlay {
             menu: None,
             tip: None,
             cargo: None,
+            tray_cargo: None,
             target: None,
             leaving: vec![],
             fading_drags: vec![],
@@ -294,17 +298,7 @@ impl Overlay {
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
         let grown = panel.as_ref().and_then(|p| Some((grows_from(st, &p.what)?, views::size(st, &sh, self.ctx, &p.what))));
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
-        // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
-        if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
-            let old = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == What::Quick(Quick::Tray));
-            if let (Some(old), Some((_, new))) = (old, places.iter().find(|p| p.0 == Island::Status)) {
-                let dx = old.rect.x - new.x;
-                places.retain_mut(|(i, r)| {
-                    r.x += dx;
-                    *i == Island::Status || (r.x >= layout::MARGIN && r.right() <= self.ctx.w - layout::MARGIN)
-                });
-            }
-        }
+        // Background apps always floats, so the pinned tray remains a live drop target.
         if self.alone {
             if let Some(p) = places.iter_mut().find(|p| p.0 == Island::Pill) {
                 p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
@@ -386,7 +380,7 @@ impl Overlay {
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
-                w if st.cfg.bar.floating_panels && panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
+                w if panel_owner(w).is_some() && grows_from(st, w).is_none() => layout::popover(st, cx.ctx, p.from, s),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
@@ -420,6 +414,7 @@ impl Overlay {
             }
         }
         self.haul(st, motion, shown.cargo.as_ref(), dirty)?;
+        self.haul_tray(st, motion, dirty)?;
         if self.cargo.is_none() {
             self.pictures(motion);
         }
@@ -436,6 +431,41 @@ impl Overlay {
     }
     pub fn concerns(&self, c: &Cargo) -> bool {
         c.to.is_some_and(|l| l.monitor == self.m.id) || self.card(c).is_some()
+    }
+    /// The floating tray icon chip on this screen, if any of it overlaps this monitor.
+    fn tray_card(&self, d: &TrayDrag) -> Option<Rect> {
+        let (x, y) = self.point(d.at.0 - self.m.x, d.at.1 - self.m.y);
+        let (w, h) = views::quick::CARRIED_TRAY_SIZE;
+        let r = rect(x - w / 2.0, y - h / 2.0, w, h);
+        (r.right() > 0.0 && r.x < self.ctx.w && r.bottom() > 0.0 && r.y < self.ctx.h).then_some(r)
+    }
+    pub fn concerns_tray(&self, d: &TrayDrag) -> bool {
+        self.tray_card(d).is_some()
+    }
+    /// Keep the floating dragged tray icon under the pointer across the bar and Background apps.
+    pub fn haul_tray(&mut self, st: &State, motion: Motion, dirty: u32) -> Result<()> {
+        if st.tray_drag.is_none() && self.tray_cargo.is_none() {
+            return Ok(());
+        }
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let size = (self.m.w as f32, self.m.h as f32);
+        let card = st.tray_drag.as_ref().and_then(|d| Some((What::CarriedTray(d.key.clone()), self.tray_card(d)?)));
+        match (self.tray_cargo.as_mut(), &card) {
+            (Some(s), Some((what, r))) => s.update(&cx, what, *r, dirty, None)?,
+            (None, Some((what, r))) => {
+                let s = Surface::new(&cx, &self.style, size, what, *r, (0.0, 0.0))?;
+                self.panels.Children()?.InsertAtTop(&s.glass.root)?;
+                s.glass.show()?;
+                self.tray_cargo = Some(s);
+            }
+            (Some(_), None) => {
+                let s = self.tray_cargo.take().unwrap();
+                // The destination icon takes over immediately; do not leave a duplicate at the cursor.
+                self.panels.Children()?.Remove(&s.glass.root)?;
+            }
+            (None, None) => {}
+        }
+        Ok(())
     }
     /// The pointer moves with a window, or without one again. Screens next to each other each show
     /// their part of the picture.
@@ -874,6 +904,10 @@ mod tests {
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
             }
             assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
+            assert_eq!(grows_from(&st, &What::Quick(Quick::Tray)), None);
+            st.cfg.bar.show_hub = false;
+            assert_eq!(grows_from(&st, &What::Home), None);
+            st.cfg.bar.show_hub = true;
             assert_eq!(grows_from(&st, &What::Widget(Island::Github)), None);
         }
     }

@@ -9,10 +9,41 @@ use std::rc::Rc;
 
 const W: f32 = 384.0;
 const PAD: f32 = 16.0;
-const TRAY_COLS: usize = 8;
+/// Columns of the background tray grid.
+const GRID_COLS: usize = 6;
+/// One icon pitch, shared by the bar and the Background apps grid.
+pub const TRAY_PITCH: f32 = 32.0;
+const GRID_CELL: f32 = TRAY_PITCH;
+const TRAY_W: f32 = PAD * 2.0 + GRID_COLS as f32 * GRID_CELL;
+/// Size of the floating chip that follows the pointer while dragging a tray icon.
+pub const CARRIED_TRAY_SIZE: (f32, f32) = (36.0, 36.0);
+/// Marks a tray icon that can be dragged between the bar and the background.
+pub const TRAY_ICON: &str = "tray-icon:";
+/// Marks the expand button of the tray island, a drop target for hiding icons.
+pub const TRAY_EXPAND: &str = "tray-expand";
 
 fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
+}
+
+/// Tray icons that are not pinned to the bar: the ones waiting in the background.
+fn hidden_tray(st: &State) -> Vec<usize> {
+    tray(st).into_iter().filter(|&i| !st.cfg.bar.tray_pins.contains(&st.tray[i].pin_key)).collect()
+}
+
+/// Hidden tray icons currently visible in the Background apps grid (omitting one being dragged from it).
+fn visible_hidden_tray(st: &State) -> Vec<usize> {
+    let mut icons = hidden_tray(st);
+    if let Some(d) = &st.tray_drag {
+        if d.from == TrayFrom::Overflow {
+            icons.retain(|&i| st.tray[i].pin_key != d.key);
+        }
+    }
+    icons
+}
+
+fn has_main_footer(st: &State) -> bool {
+    st.battery.is_some() || !st.in_use.microphone.is_empty()
 }
 
 fn tray_label(st: &State, i: usize) -> String {
@@ -28,41 +59,56 @@ pub(super) fn toggle_pin(key: String) -> Act {
     Act::Set(Rc::new(move |cfg| cfg.bar.toggle_tray_pin(&key)))
 }
 
-pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
+/// Draw a tray icon as a compositor sprite so it glides smoothly with spring animations.
+pub(super) fn tray_icon_sprite(ui: &mut Ui, i: usize, q: Rect, prefix: &str) {
     let tip = tray_label(ui.st, i);
+    let key = &ui.st.tray[i].pin_key;
+    let drag = format!("{TRAY_ICON}{key}");
     let s = ui.spot(q, &tip, 11.0, Act::Tray(i));
     s.alt = Act::TrayMenu(i);
     s.tip = Some(tip);
-    ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
-}
-fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
-    st.screens.iter().find(|s| s.monitor == ctx.monitor)
+    s.drag = Some(drag);
+    s.pic = Some(format!("{prefix}{key}"));
+    let icon_rect = q.center(16.0, 16.0);
+    if let Some(b) = ui.st.icon(&format!("tray:{i}")) {
+        ui.out.sprites.push(Sprite { key: format!("{prefix}{key}"), r: icon_rect, draw: Drawn::Icon(b, 1.0), magnify: false });
+    } else {
+        ui.picture(&IconRef::File(format!("tray:{i}")), icon_rect);
+    }
 }
 
-#[test]
-fn brightness_never_controls_a_different_screen() {
-    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, locale: smooth_core::i18n::Locale::En, accent: None };
-    let mut st = State::new(Default::default(), look);
-    let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
-    st.screens.push(smooth_platform::power::Screen { monitor: 2, level: 0.5 });
-    assert!(brightness(&st, ctx).is_none());
-    st.screens.push(smooth_platform::power::Screen { monitor: 1, level: 0.3 });
-    assert_eq!(brightness(&st, ctx).unwrap().level, 0.3);
+/// Draw the floating chip that follows the cursor while dragging a tray icon.
+pub fn draw_carried_tray(ui: &mut Ui, key: &str) {
+    let a = ui.p.area();
+    ui.p.fill(a, 12.0, ui.c.accent.alpha(0.18));
+    ui.p.stroke(a.inset(0.75, 0.75), 11.25, 1.5, ui.c.accent.alpha(0.55));
+    if let Some(i) = ui.st.tray.iter().position(|t| t.available() && t.pin_key == key) {
+        ui.picture(&IconRef::File(format!("tray:{i}")), a.center(18.0, 18.0));
+    } else {
+        ui.p.icon(g::APPS, a.center(16.0, 16.0), 15.0, ui.c.text);
+    }
 }
 
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
         Quick::Main => {
-            let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
-            let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            let foot = if has_main_footer(st) { 36.0 } else { 0.0 };
+            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + 48.0 + 2.0 * 66.0 + 8.0 + foot
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
-        Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
+        Quick::Tray => {
+            let icons = visible_hidden_tray(st);
+            // Reserve the dragged-out slot, or room for an incoming icon, for the whole drag.
+            // Otherwise crossing a row boundary shifts the popup away from the pointer.
+            let reserve = st.tray_drag.is_some();
+            let count = icons.len() + reserve as usize;
+            // Empty, it is still a small drop target.
+            PAD * 2.0 + 48.0 + if count == 0 { 64.0 } else { count.div_ceil(GRID_COLS) as f32 * GRID_CELL }
+        }
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
     };
-    (W, h.min(ctx.h - 24.0))
+    (if q == Quick::Tray { TRAY_W } else { W }, h.min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui, q: Quick) {
@@ -71,12 +117,35 @@ pub fn draw(ui: &mut Ui, q: Quick) {
         Quick::Main => main(ui, a),
         Quick::Tray => {
             let mut a = a;
-            head(ui, &mut a, tr("Show on the bar"), None);
-            let n = tray(ui.st).len();
-            if n == 0 {
-                ui.center(tr("No tray icons"), a, 13.0, 400, ui.c.dim);
+            // Standalone popover for the Tray island: title only, no Back button to Status.
+            let h = a.cut_top(36.0);
+            a.cut_top(12.0);
+            ui.text(tr("Background apps"), h.inset(4.0, 0.0), 15.0, 600, ui.c.text);
+            let icons = visible_hidden_tray(ui.st);
+            let incoming = ui.st.tray_drag.as_ref().is_some_and(|d| d.from == TrayFrom::Bar && d.over_overflow);
+            if icons.is_empty() {
+                if incoming {
+                    let drop_box = a.inset(2.0, 4.0);
+                    ui.p.fill(drop_box, 14.0, ui.c.accent.alpha(0.16));
+                    ui.p.stroke(drop_box.inset(0.75, 0.75), 13.25, 1.5, ui.c.accent.alpha(0.65));
+                    ui.center(tr("Drop here to hide"), drop_box, 13.0, 600, ui.c.accent);
+                } else {
+                    ui.center(tr("Drag icons here from the bar"), a, 13.0, 400, ui.c.dim);
+                }
             } else {
-                ui.out.body = Some((a, n as f32 * 46.0));
+                let total = icons.len() + incoming as usize;
+                for idx in 0..total {
+                    let row = idx / GRID_COLS;
+                    let col = idx % GRID_COLS;
+                    let cell = rect(a.x + col as f32 * GRID_CELL, a.y + row as f32 * GRID_CELL, GRID_CELL, GRID_CELL);
+                    if idx < icons.len() {
+                        tray_icon_sprite(ui, icons[idx], cell.center(32.0, 32.0), "tray-grid:");
+                    } else {
+                        let slot = cell.center(32.0, 32.0);
+                        ui.p.fill(slot, 11.0, ui.c.accent.alpha(0.20));
+                        ui.p.stroke(slot.inset(0.75, 0.75), 10.25, 1.5, ui.c.accent.alpha(0.65));
+                    }
+                }
             }
         }
         Quick::Wifi => wifi(ui, a),
@@ -188,10 +257,6 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let saver = st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
     wide(ui, row[1], if saver { g::LEAF } else { g::SPEED }, tr("Power"), plan, saver, Act::Open(What::Quick(Quick::Power)), Some(Act::Open(What::Quick(Quick::Power))));
     a.cut_top(12.0);
-    if let Some(s) = brightness(st, ui.ctx) {
-        ui.slider(a.cut_top(38.0), s.level, Some(g::SUN), tr("Brightness"), Slide::Brightness(s.monitor));
-        a.cut_top(10.0);
-    }
     let mut volume = a.cut_top(38.0);
     let button = volume.cut_right(38.0);
     volume.cut_right(6.0);
@@ -212,33 +277,18 @@ fn main(ui: &mut Ui, mut a: Rect) {
     } else {
         shortcuts(ui, tiles);
     }
-    let icons = tray(st);
-    if !icons.is_empty() {
-        let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
-        let label = tr("Pin icons");
-        let width = ui.p.measure(label, 13.0, 600) + 40.0;
-        ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
-        ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
-        for row in icons.chunks(TRAY_COLS) {
-            for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
-                tray_icon(ui, *i, r.center(38.0, 38.0));
-            }
+    if has_main_footer(st) {
+        let mut foot = a.cut_top(36.0);
+        if let Some(b) = &st.battery {
+            ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
+            foot.cut_left(6.0);
+            let left = b.minutes.map(|m| format!(" · {}", smooth_core::date::span(m as i64 * 60))).unwrap_or_default();
+            ui.text(&format!("{}%{left}", b.percent), foot, 12.5, 400, c.dim);
+        } else if let Some(m) = st.in_use.microphone.first() {
+            ui.p.icon(g::MIC, foot.cut_left(20.0), 14.0, c.warn);
+            foot.cut_left(6.0);
+            ui.text(&format!("{} {}", st.app_name(m), tr("is listening")), foot, 12.5, 400, c.dim);
         }
-        a.cut_top(8.0);
-    }
-    let mut foot = a.cut_top(36.0);
-    ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
-    ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
-    ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
-    if let Some(b) = &st.battery {
-        ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
-        foot.cut_left(6.0);
-        let left = b.minutes.map(|m| format!(" · {}", smooth_core::date::span(m as i64 * 60))).unwrap_or_default();
-        ui.text(&format!("{}%{left}", b.percent), foot, 12.5, 400, c.dim);
-    } else if let Some(m) = st.in_use.microphone.first() {
-        ui.p.icon(g::MIC, foot.cut_left(20.0), 14.0, c.warn);
-        foot.cut_left(6.0);
-        ui.text(&format!("{} {}", st.app_name(m), tr("is listening")), foot, 12.5, 400, c.dim);
     }
 }
 
@@ -357,21 +407,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
     match q {
-        Quick::Tray => {
-            for i in tray(st) {
-                let r = a.cut_top(46.0).inset(0.0, 2.0);
-                let key = st.tray[i].pin_key.clone();
-                let label = tray_label(st, i);
-                let on = st.cfg.bar.tray_pins.contains(&key);
-                ui.p.fill(r, 13.0, c.card);
-                ui.toggle(r, 12.0, 13.0, on, &label, toggle_pin(key));
-                let mut row = r.inset(12.0, 0.0);
-                ui.picture(&IconRef::File(format!("tray:{i}")), row.cut_left(22.0).center(16.0, 16.0));
-                row.cut_left(10.0);
-                row.cut_right(54.0);
-                ui.text(&label, row, 13.0, 500, c.text);
-            }
-        }
+        Quick::Tray => {}
         Quick::Wifi => {
             for w in &st.net.networks {
                 let r = a.cut_top(48.0).inset(0.0, 2.0);
@@ -469,7 +505,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mixer_keeps_volume_and_tray_in_place() {
+    fn mixer_keeps_volume_in_place() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, locale: smooth_core::i18n::Locale::En, accent: None };
         let mut st = State::new(Default::default(), look);
         let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
