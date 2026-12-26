@@ -80,8 +80,8 @@ pub(super) fn tray_icon_sprite(ui: &mut Ui, i: usize, q: Rect, prefix: &str) {
 /// Draw the floating chip that follows the cursor while dragging a tray icon.
 pub fn draw_carried_tray(ui: &mut Ui, key: &str) {
     let a = ui.p.area();
-    ui.p.fill(a, 12.0, ui.c.accent.alpha(0.18));
-    ui.p.stroke(a.inset(0.75, 0.75), 11.25, 1.5, ui.c.accent.alpha(0.55));
+    ui.p.fill(a, 12.0, ui.c.selection());
+    ui.p.stroke(a.inset(0.75, 0.75), 11.25, 1.5, ui.c.selection_edge());
     if let Some(i) = ui.st.tray.iter().position(|t| t.available() && t.pin_key == key) {
         ui.picture(&IconRef::File(format!("tray:{i}")), a.center(18.0, 18.0));
     } else {
@@ -126,9 +126,9 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             if icons.is_empty() {
                 if incoming {
                     let drop_box = a.inset(2.0, 4.0);
-                    ui.p.fill(drop_box, 14.0, ui.c.accent.alpha(0.16));
-                    ui.p.stroke(drop_box.inset(0.75, 0.75), 13.25, 1.5, ui.c.accent.alpha(0.65));
-                    ui.center(tr("Drop here to hide"), drop_box, 13.0, 600, ui.c.accent);
+                    ui.p.fill(drop_box, 14.0, ui.c.selection());
+                    ui.p.stroke(drop_box.inset(0.75, 0.75), 13.25, 1.5, ui.c.selection_edge());
+                    ui.center(tr("Drop here to hide"), drop_box, 13.0, 600, ui.c.accent_ink());
                 } else {
                     ui.center(tr("Drag icons here from the bar"), a, 13.0, 400, ui.c.dim);
                 }
@@ -142,8 +142,8 @@ pub fn draw(ui: &mut Ui, q: Quick) {
                         tray_icon_sprite(ui, icons[idx], cell.center(32.0, 32.0), "tray-grid:");
                     } else {
                         let slot = cell.center(32.0, 32.0);
-                        ui.p.fill(slot, 11.0, ui.c.accent.alpha(0.20));
-                        ui.p.stroke(slot.inset(0.75, 0.75), 10.25, 1.5, ui.c.accent.alpha(0.65));
+                        ui.p.fill(slot, 11.0, ui.c.selection());
+                        ui.p.stroke(slot.inset(0.75, 0.75), 10.25, 1.5, ui.c.selection_edge());
                     }
                 }
             }
@@ -175,13 +175,13 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
 #[allow(clippy::too_many_arguments)]
 fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act: Act, more: Option<Act>) {
     let c = ui.c;
-    ui.p.fill(r, 17.0, if on { c.accent.alpha(0.24) } else { c.card });
+    ui.p.fill(r, 17.0, if on { c.selection() } else { c.card });
     let s = ui.spot(r, &format!("{title}: {sub}"), 17.0, act);
     s.role = Role::Toggle(on);
     let mut a = r.inset(11.0, 0.0);
     let i = a.cut_left(36.0).center(36.0, 36.0);
-    ui.p.circle(i.cx(), i.cy(), 18.0, if on { c.accent } else { c.track });
-    ui.p.icon(glyph, i, 16.0, if on { c.on_accent } else { c.text });
+    ui.p.circle(i.cx(), i.cy(), 18.0, if on { c.control() } else { c.track });
+    ui.p.icon(glyph, i, 16.0, if on { c.on_control() } else { c.text });
     a.cut_left(10.0);
     if let Some(m) = more {
         let b = a.cut_right(22.0);
@@ -195,9 +195,9 @@ fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act
 fn small(ui: &mut Ui, r: Rect, glyph: char, label: &str, on: Option<bool>, act: Act) {
     let c = ui.c;
     let lit = on == Some(true);
-    ui.p.fill(r, 15.0, if lit { c.accent } else { c.card });
-    ui.p.icon(glyph, rect(r.x, r.y + 9.0, r.w, 24.0), 17.0, if lit { c.on_accent } else { c.text });
-    ui.center(label, rect(r.x + 3.0, r.bottom() - 25.0, r.w - 6.0, 16.0), 10.8, 400, if lit { c.on_accent } else { c.dim });
+    ui.p.fill(r, 15.0, if lit { c.control() } else { c.card });
+    ui.p.icon(glyph, rect(r.x, r.y + 9.0, r.w, 24.0), 17.0, if lit { c.on_control() } else { c.text });
+    ui.center(label, rect(r.x + 3.0, r.bottom() - 25.0, r.w - 6.0, 16.0), 10.8, 400, if lit { c.on_control() } else { c.dim });
     let s = ui.spot(r, label, 15.0, act);
     if let Some(v) = on {
         s.role = Role::Toggle(v);
@@ -394,10 +394,10 @@ fn power(ui: &mut Ui, mut a: Rect) {
 
 fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
     let c = ui.c;
-    ui.p.fill(r, 12.0, if on { c.accent.alpha(0.22) } else { c.card });
+    ui.p.fill(r, 12.0, if on { c.selection() } else { c.card });
     let mut a = r.inset(14.0, 0.0);
     if on {
-        ui.p.icon(g::CHECK, a.cut_right(20.0), 13.0, c.accent);
+        ui.p.icon(g::CHECK, a.cut_right(20.0), 13.0, c.accent_ink());
     }
     ui.text(label, a, 13.0, if on { 600 } else { 400 }, c.text);
     ui.spot(r, label, 12.0, act).role = Role::Radio(on);
@@ -414,7 +414,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 let ask = w.secure && !w.known;
                 ui.spot(r, &w.ssid, 12.0, if w.connected { Act::Disconnect } else { Act::Connect(w.ssid.clone(), ask) }).role = Role::Radio(w.connected);
                 let mut r = r.inset(12.0, 0.0);
-                ui.p.icon(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], r.cut_left(20.0), 16.0, if w.connected { c.accent } else { c.text });
+                ui.p.icon(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], r.cut_left(20.0), 16.0, if w.connected { c.accent_ink() } else { c.text });
                 r.cut_left(12.0);
                 if w.secure {
                     ui.p.icon(g::LOCK, r.cut_right(18.0), 11.0, c.faint);
@@ -439,7 +439,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
         Quick::Bluetooth => {
             for d in &st.net.devices {
                 let mut r = a.cut_top(48.0).inset(12.0, 2.0);
-                ui.p.icon(g::BLUETOOTH, r.cut_left(20.0), 15.0, if d.connected { c.accent } else { c.dim });
+                ui.p.icon(g::BLUETOOTH, r.cut_left(20.0), 15.0, if d.connected { c.accent_ink() } else { c.dim });
                 r.cut_left(12.0);
                 if let Some(b) = d.battery {
                     ui.right(&format!("{b}%"), r.cut_right(44.0), 12.5, 600, c.dim);
@@ -491,8 +491,8 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
         let v = if s.muted { 0.0 } else { s.volume };
         let b = rect(line.x, line.cy() - 3.0, line.w, 6.0);
         ui.p.fill(b, 3.0, c.track);
-        ui.p.fill(rect(b.x, b.y, (b.w * v).max(6.0), 6.0), 3.0, c.accent);
-        ui.p.circle(b.x + 6.0 + (b.w - 12.0) * v, b.cy(), 7.0, c.accent.mix(c.text, 0.35));
+        ui.p.fill(rect(b.x, b.y, (b.w * v).max(6.0), 6.0), 3.0, c.control());
+        ui.p.circle(b.x + 6.0 + (b.w - 12.0) * v, b.cy(), 7.0, c.accent_ink());
         let s = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
         s.role = Role::Slider;
         s.glow = None;

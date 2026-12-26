@@ -199,6 +199,30 @@ pub enum Kind {
     Quiet,
 }
 
+/// Theme-aware tokens for every text field. The accent enters through translucent glass
+/// rather than a grey/opaque selected-item fill.
+fn input_colors(c: Palette, on: bool) -> (Color, Color, Color) {
+    c.field(on)
+}
+fn input_radius(r: Rect) -> f32 {
+    (r.h / 2.0).min(if r.h <= 36.0 { 10.0 } else { 14.0 })
+}
+
+#[test]
+fn text_field_colors_share_theme_and_focus_tokens() {
+    let accent = smooth_core::color::rgb(0x60a5fa);
+    for dark in [true, false] {
+        let c = Palette::new(dark, accent, 0.66);
+        let (rest, border, _) = input_colors(c, false);
+        let (focus, ring, icon) = input_colors(c, true);
+        assert!(rest.a < focus.a && focus.a < 0.2);
+        assert!(border.a < ring.a && ring.a < 0.6);
+        assert_eq!(icon, c.dim);
+        assert_eq!((rest.r, rest.g, rest.b), (focus.r, focus.g, focus.b));
+        assert_ne!(focus, c.raised);
+    }
+}
+
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
         Ui { p, st, c: st.pal, out: Out::default(), ctx }
@@ -274,9 +298,9 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     fn draw_toggle(&self, r: Rect, pad: f32, on: bool) {
         let t = rect(r.right() - pad - 42.0, r.cy() - 12.0, 42.0, 24.0);
-        self.p.fill(t, 12.0, if on { self.c.accent } else { self.c.track });
+        self.p.fill(t, 12.0, if on { self.c.control() } else { self.c.track });
         let x = if on { t.right() - 12.0 } else { t.x + 12.0 };
-        self.p.circle(x, t.cy(), 8.5, if on { self.c.on_accent } else { self.c.dim });
+        self.p.circle(x, t.cy(), 8.5, if on { self.c.on_control() } else { self.c.dim });
     }
     /// A thick slider with an icon inside.
     pub fn slider(&mut self, r: Rect, value: f32, glyph: Option<char>, label: &str, slide: Slide) {
@@ -284,9 +308,9 @@ impl<'a, 'p> Ui<'a, 'p> {
         let q = r.h / 2.0;
         self.p.fill(r, q, self.c.track);
         let fill = rect(r.x, r.y, (r.h + (r.w - r.h) * v).max(r.h), r.h);
-        self.p.fill(fill, q, self.c.accent);
+        self.p.fill(fill, q, self.c.control());
         if let Some(gl) = glyph {
-            self.p.icon(gl, rect(r.x, r.y, r.h, r.h), (r.h * 0.44).min(17.0), self.c.on_accent);
+            self.p.icon(gl, rect(r.x, r.y, r.h, r.h), (r.h * 0.44).min(17.0), self.c.on_control());
         }
         let s = self.spot(r, label, q, Act::Slide(slide));
         s.role = Role::Slider;
@@ -305,18 +329,30 @@ impl<'a, 'p> Ui<'a, 'p> {
             s.role = Role::Radio(*on);
         }
     }
+    /// One field component for Search, clipboard, settings, agenda, todo and timers.
     pub fn field(&mut self, r: Rect, f: Field, placeholder: &str, glyph: Option<char>, size: f32) {
-        let on = self.st.field == Some(f);
-        self.p.fill(r, (r.h / 2.0).min(14.0), if on { self.c.raised } else { self.c.well });
-        let mut a = r.inset(14.0, 0.0);
-        if let Some(gl) = glyph {
-            self.p.icon(gl, a.cut_left(18.0), 15.0, self.c.dim);
-            a.cut_left(8.0);
-        }
-        let s = self.spot(r, placeholder, 14.0, Act::Field(f));
+        self.labeled_field(r, f, placeholder, placeholder, glyph, size);
+    }
+    pub fn labeled_field(&mut self, r: Rect, f: Field, label: &str, placeholder: &str, glyph: Option<char>, size: f32) {
+        let a = self.input_area(r, self.st.field == Some(f), glyph);
+        let s = self.spot(r, label, input_radius(r), Act::Field(f));
         s.role = Role::Field;
         s.glow = None;
         self.edit(a, f, placeholder, size);
+    }
+    /// Also used by the read-only-to-pointer keyboard switcher filter.
+    pub fn input_area(&self, r: Rect, on: bool, glyph: Option<char>) -> Rect {
+        let (fill, rim, ink) = input_colors(self.c, on);
+        let rad = input_radius(r);
+        self.p.fill(r, rad, fill);
+        self.p.stroke(r, rad, 1.0, rim);
+        let compact = r.h <= 36.0;
+        let mut a = r.inset(if compact { 9.0 } else { 14.0 }, 0.0);
+        if let Some(gl) = glyph {
+            self.p.icon(gl, a.cut_left(18.0), 15.0, ink);
+            a.cut_left(if compact { 5.0 } else { 8.0 });
+        }
+        a
     }
     /// The text of a field, its selection and caret.
     pub fn edit(&mut self, a: Rect, f: Field, placeholder: &str, size: f32) {
@@ -351,13 +387,13 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.out.edits.push((f, rect(a.x - shift, a.y, a.w + shift, a.h), size));
         self.p.clip(a.inset(-1.0, 0.0));
         if let Some((l, r)) = marked.filter(|_| on) {
-            self.p.fill(rect(a.x + l - shift, a.cy() - size * 0.75, r - l, size * 1.5), 4.0, self.c.accent.alpha(0.35));
+            self.p.fill(rect(a.x + l - shift, a.cy() - size * 0.75, r - l, size * 1.5), 4.0, self.c.selection().alpha(0.28));
         }
         if !shown.is_empty() {
             self.text(&shown, rect(a.x - shift, a.y, a.w + shift + 1000.0, a.h), size, 400, self.c.text);
         }
         if let Some((px, pw)) = preedit {
-            self.p.fill(rect(a.x + px - shift, a.cy() + size * 0.62, pw.max(2.0), 1.5), 0.75, self.c.accent);
+            self.p.fill(rect(a.x + px - shift, a.cy() + size * 0.62, pw.max(2.0), 1.5), 0.75, self.c.accent_ink());
         }
         self.p.unclip();
         if on {

@@ -67,8 +67,8 @@ pub fn draw(ui: &mut Ui) {
     a.cut_top(12.0);
     if let Some(r) = st.update.newer() {
         let b = head.cut_right(36.0).center(30.0, 30.0);
-        ui.p.fill(b, 15.0, c.accent.alpha(0.18));
-        ui.p.icon(g::DOWNLOAD, b, 14.0, c.accent);
+        ui.p.fill(b, 15.0, c.selection());
+        ui.p.icon(g::DOWNLOAD, b, 14.0, c.accent_ink());
         ui.spot(b, &tr("Update to {}").replace("{}", &r.version.to_string()), 15.0, Act::Open(What::Update));
         head.cut_right(8.0);
     }
@@ -235,10 +235,7 @@ fn timer(ui: &mut Ui, r: Rect) {
         ui.button(a.cut_right(if n > 9 { 62.0 } else { 55.0 }), None, &format!("{n} min"), Kind::Normal, Act::Timer(n * 60)).label = format!("{} {n} min", tr("Timer"));
         a.cut_right(6.0);
     }
-    ui.spot(a, tr("Set a timer"), 10.0, Act::Field(Field::Timer)).role = Role::Field;
-    ui.p.icon(g::TIMER, a.cut_left(20.0), 15.0, c.dim);
-    a.cut_left(6.0);
-    ui.edit(a, Field::Timer, tr("Timer: 1h 30…"), 13.0);
+    ui.labeled_field(a, Field::Timer, tr("Set a timer"), tr("Timer: 1h 30…"), Some(g::TIMER), 13.0);
 }
 
 fn rows(st: &State, t: Tab) -> usize {
@@ -285,7 +282,7 @@ pub fn body(ui: &mut Ui) {
                 r.cut_left(10.0);
                 ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Delete"), Act::StashDelete(i.id));
                 if i.pinned {
-                    ui.p.icon(g::PIN, r.cut_right(20.0), 12.0, c.accent);
+                    ui.p.icon(g::PIN, r.cut_right(20.0), 12.0, c.accent_ink());
                 }
                 ui.right(&ago(st, i.at), r.cut_right(58.0), 11.5, 400, c.faint);
                 r.cut_right(8.0);
@@ -370,12 +367,12 @@ fn calendar(ui: &mut Ui, mut a: Rect, always_month: bool) {
             let on = d == st.day;
             let q = r.center(36.0, 36.0);
             if on {
-                ui.p.fill(q, 12.0, c.accent);
+                ui.p.fill(q, 12.0, c.control());
             } else if d == today {
-                ui.p.stroke(q, 12.0, 1.5, c.accent);
+                ui.p.stroke(q, 12.0, 1.5, c.selection_edge());
             }
             let col = if on {
-                c.on_accent
+                c.on_control()
             } else if month_view && d.m != st.day.m {
                 c.faint
             } else {
@@ -384,7 +381,7 @@ fn calendar(ui: &mut Ui, mut a: Rect, always_month: bool) {
             ui.center(&d.d.to_string(), rect(q.x, q.y - 1.0, q.w, q.h - 4.0), 13.5, 600, col);
             for k in 0..st.agenda(d).len().min(3) {
                 let n = st.agenda(d).len().min(3) as f32;
-                ui.p.circle(q.cx() + (k as f32 - (n - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
+                ui.p.circle(q.cx() + (k as f32 - (n - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_control() } else { c.accent_ink() });
             }
             ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
         }

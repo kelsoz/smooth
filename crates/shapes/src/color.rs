@@ -146,6 +146,34 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// Theme layers, not a saturated accent wash. Keep hue for small state cues.
+    pub fn field(&self, focused: bool) -> (Color, Color, Color) {
+        let neutral = if self.dark { Color::WHITE } else { Color::BLACK };
+        let tint = neutral.mix(self.accent, 0.10);
+        (tint.alpha(if self.dark { if focused { 0.075 } else { 0.055 } } else if focused { 0.065 } else { 0.045 }),
+         neutral.alpha(if focused { if self.dark { 0.20 } else { 0.24 } } else { 0.055 }),
+         self.dim)
+    }
+    /// Control surface and edge for selection, toggles and drag feedback.
+    pub fn selection(&self) -> Color {
+        self.text.mix(self.accent, 0.28).alpha(if self.dark { 0.15 } else { 0.11 })
+    }
+    pub fn selection_edge(&self) -> Color {
+        self.text.mix(self.accent, 0.38).alpha(if self.dark { 0.36 } else { 0.32 })
+    }
+    pub fn accent_ink(&self) -> Color {
+        self.text.mix(self.accent, 0.58)
+    }
+    /// Filled interactive controls must remain distinctly on and legible, while
+    /// primary buttons and status alerts retain their stronger dedicated colors.
+    pub fn control(&self) -> Color {
+        let (h, s, l) = self.accent.hsl();
+        Color::from_hsl(h, s.min(0.29), if self.dark { l.clamp(0.56, 0.68) } else { l.min(0.40) })
+    }
+    pub fn on_control(&self) -> Color {
+        let c = self.control();
+        if c.contrast(Color::WHITE) > c.contrast(rgb(0x101014)) { Color::WHITE } else { rgb(0x101014) }
+    }
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
         let (h, _, _) = accent.hsl();
         let strength = strength.clamp(0.3, 0.95);
@@ -232,6 +260,21 @@ mod tests {
         assert!(!(20.0..=330.0).contains(&h), "{h}");
         assert_eq!(accent(&img(0x404040, 100)), None);
         assert_eq!(accent(&[]), None);
+    }
+    #[test]
+    fn layered_controls_keep_hue_and_readability() {
+        for h in (0..360).step_by(15) {
+            for dark in [true, false] {
+                let p = Palette::new(dark, vivid(Color::from_hsl(h as f32, 0.9, 0.4)), 0.7);
+                let (rest, rim, _) = p.field(false);
+                let (focus, focus_rim, _) = p.field(true);
+                assert!(rest.a < focus.a && focus.a < 0.08 && rim.a < focus_rim.a);
+                assert!(p.control().hsl().1 <= 0.291);
+                assert!(p.on_control().contrast(p.control()) >= 4.5);
+                assert!(p.accent_ink().contrast(p.solid) >= 4.5);
+                assert!(p.selection().a < 0.2);
+            }
+        }
     }
     #[test]
     fn text_is_readable_on_every_accent() {

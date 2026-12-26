@@ -138,7 +138,7 @@ fn row(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     r.cut_left(12.0);
     r.cut_right(5.0);
     if i.pinned {
-        ui.p.icon(g::PIN, r.cut_right(18.0), 12.0, c.accent);
+        ui.p.icon(g::PIN, r.cut_right(18.0), 12.0, c.accent_ink());
     }
     ui.text(&title(i), rect(r.x, r.y + 8.0, r.w, 20.0), 13.0, if matches!(i.kind, StashKind::Text(_)) { 400 } else { 600 }, c.text);
     let sub = [ago(st, i.at), about(i)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");

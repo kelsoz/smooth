@@ -37,9 +37,9 @@ pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
     if !st.draft(Field::Filter).is_empty() {
-        let mut f = a.cut_top(34.0);
+        let f = a.cut_top(34.0);
         a.cut_top(6.0);
-        ui.p.icon(g::SEARCH, f.cut_left(28.0), 14.0, c.dim);
+        let f = ui.input_area(f, true, Some(g::SEARCH));
         ui.edit(f, Field::Filter, "", 14.0);
     }
     if st.switch.is_empty() {

@@ -297,10 +297,10 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     f.add(28.0, |ui, r| {
         let q = r.center(28.0, 28.0);
         if highlight_expand {
-            ui.p.fill(q, 14.0, ui.c.accent.alpha(0.26));
-            ui.p.stroke(q.inset(0.75, 0.75), 13.25, 1.5, ui.c.accent.alpha(0.7));
+            ui.p.fill(q, 14.0, ui.c.selection());
+            ui.p.stroke(q.inset(0.75, 0.75), 13.25, 1.5, ui.c.selection_edge());
         }
-        ui.p.icon(if st.cfg.bar.edge == smooth_core::config::Edge::Bottom { g::UP } else { g::DOWN }, q, 11.0, if highlight_expand { ui.c.accent } else { ui.c.dim });
+        ui.p.icon(if st.cfg.bar.edge == smooth_core::config::Edge::Bottom { g::UP } else { g::DOWN }, q, 11.0, if highlight_expand { ui.c.accent_ink() } else { ui.c.dim });
         let s = ui.spot(q, tr("Background apps"), 14.0, Act::Open(What::Quick(Quick::Tray)));
         s.tip = Some(tr("Background apps").into());
         s.alt = Act::Open(What::Menu(Menu::Island(Island::Tray)));
@@ -312,8 +312,8 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
             f.add(super::quick::TRAY_PITCH, |ui, r| {
                 let q = r.center(28.0, 28.0);
                 if drag.is_some_and(|d| d.bar_slot.is_some()) {
-                    ui.p.fill(q, 11.0, ui.c.accent.alpha(0.20));
-                    ui.p.stroke(q.inset(0.75, 0.75), 10.25, 1.5, ui.c.accent.alpha(0.65));
+                    ui.p.fill(q, 11.0, ui.c.selection());
+                    ui.p.stroke(q.inset(0.75, 0.75), 10.25, 1.5, ui.c.selection_edge());
                 }
             });
         }
@@ -348,7 +348,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.add(f.h, |ui, r| {
                 let c = ui.c;
                 if zh {
-                    ui.center("中", r, 16.0, 600, c.accent);
+                    ui.center("中", r, 16.0, 600, c.accent_ink());
                 } else {
                     ui.center("EN", r, 12.5, 600, c.text);
                 }
