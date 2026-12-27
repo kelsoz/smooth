@@ -437,7 +437,8 @@ impl App {
     /// What was pressed gives way and lights up at that point; `None` when it is let go.
     fn feel(&mut self, n: usize, slot: Slot, place: Place, at: Option<(f32, f32)>) {
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
-            s.page.press(cx, place, at.map(|(x, y)| (x - s.rect.x, y - s.rect.y)))?;
+            let circle = matches!(&s.what, What::Island(i) if *i != Island::Apps) && cx.motion.liquid_circle(s.rect.w, s.rect.h);
+            s.page.press(cx, place, at.map(|(x, y)| (x - s.rect.x, y - s.rect.y)), circle)?;
             match s.page.spot(place).and_then(|p| p.pic.as_ref()) {
                 Some(key) => s.page.poke(cx, key, if at.is_some() { Poke::Down } else { Poke::Up }),
                 None => Ok(()),
@@ -448,13 +449,19 @@ impl App {
     fn is_island(&self, n: usize, slot: Slot) -> bool {
         matches!(slot, Slot::Bar(_)) && matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(_)))
     }
-    /// The glass gives way a little under the finger.
+    /// Circular islands use one distinct tactile response; long rectangular islands and
+    /// draggable app icons keep their existing behaviour and hit rectangles.
     fn squeeze(&mut self, n: usize, slot: Slot, down: bool) {
-        let on = if down { self.motion.feedback() } else { self.motion.bounce() };
-        let island = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(i)) if *i != Island::Apps);
-        // Letting go always counts, whatever the island has become since.
+        let Some(s) = self.screens[n].surface(slot) else { return };
+        let island = matches!(&s.what, What::Island(i) if *i != Island::Apps);
+        let circle = island && self.motion.liquid_circle(s.rect.w, s.rect.h);
+        let (grow, on) = if circle {
+            (self.motion.circle_growth(s.rect.w), self.motion.circle_press(down))
+        } else {
+            (0.955, if down { self.motion.feedback() } else { self.motion.bounce() })
+        };
         if !down || island && !self.motion.reduced {
-            let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| s.glass.press(down, on));
+            let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| s.glass.press(down, grow, on));
         }
     }
 

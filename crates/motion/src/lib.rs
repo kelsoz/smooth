@@ -102,6 +102,14 @@ impl Animated {
     pub fn set(&mut self, value: f32) {
         *self = Self { target: value, from: value, velocity: 0.0, instant: true, ..*self };
     }
+    /// A morph sets out at the initial speed of the exponential landing curve. If it
+    /// was interrupted, keep the actual position and velocity instead of launching again.
+    pub fn launch(&mut self, now: Instant, target: f32, spring: Spring) -> f32 {
+        let (x, old_v) = self.at(now);
+        let v = if self.settled(now) { (target - x) * spring.omega } else { old_v };
+        *self = Self { spring, from: x, velocity: v, target, start: now, instant: (x - target).abs() < 1e-4 && v.abs() < 1e-3 };
+        v
+    }
     /// Head for `target`, keeping position and velocity. Returns the starting velocity.
     pub fn go(&mut self, now: Instant, target: f32, spring: Option<Spring>) -> f32 {
         let Some(spring) = spring else {
@@ -119,6 +127,9 @@ pub enum Style {
     #[default]
     Springy,
     Calm,
+    Liquid,
+    Fusion,
+    Stretch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -181,6 +192,32 @@ impl Motion {
     pub fn popover(&self) -> Duration {
         self.time(140.0)
     }
+    /// The new experimental treatment is isolated to its own style. Existing
+    /// Springy/Calm never take the morph or circular growth route.
+    pub fn liquid(&self) -> bool { matches!(self.style, Style::Liquid | Style::Fusion | Style::Stretch) }
+    pub fn fusion(&self) -> bool { self.style == Style::Fusion && !self.reduced }
+    pub fn stretch(&self) -> bool { self.style == Style::Stretch && !self.reduced }
+    /// An intentional vertical lead: the band pulls out first and its width catches
+    /// up softly. Radius settles quicker, so the corners never seem rubbery.
+    pub fn stretch_spring(&self, axis: usize, closing: bool) -> Option<Spring> {
+        let (w,z) = if closing {
+            match axis { 0|2 => (18.0,1.0), 1|3 => (22.0,1.0), _ => (20.0,1.0) }
+        } else {
+            match axis { 0|2 => (11.8,0.84), 1|3 => (16.0,0.76), _ => (19.0,0.94) }
+        };
+        self.spring(w,z)
+    }
+    pub fn liquid_circle(&self, w: f32, h: f32) -> bool {
+        self.liquid() && (w - h).abs() <= 1.0
+    }
+    /// Liquid Rust showcase's + menu uses a 0.5s spring with 0.22 bounce
+    /// (omega = 2pi/duration, damping = 1-bounce). Unlike the library's
+    /// EMERGE preset, it starts at rest and settles with a single ~2% rebound.
+    /// Keep the physical curve in one place; speed/reduced motion still apply.
+    pub fn morph_open(&self) -> Option<Spring> { self.spring(std::f32::consts::TAU / 0.5, 0.78) }
+    pub fn morph_close(&self) -> Option<Spring> { self.spring(17.0, 1.0) }
+    pub fn morph_content_delay(&self) -> Duration { self.time(60.0) }
+    pub fn morph_finish(&self) -> Duration { self.time(260.0) }
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
     pub fn emerge(&self, near: f32) -> Option<Spring> {
@@ -222,6 +259,19 @@ impl Motion {
             self.time(560.0)
         }
     }
+    /// Circular glass follows the Liquid Rust showcase's tactile press:
+    /// grows by up to 15%, then returns on an underdamped spring.
+    pub fn circle_press(&self, down: bool) -> Option<Spring> {
+        if down { self.spring(std::f32::consts::TAU / 0.25, 1.0) }
+        else { self.spring(std::f32::consts::TAU / 0.5, 0.65) }
+    }
+    pub fn circle_growth(&self, diameter: f32) -> f32 {
+        if self.reduced { 1.0 } else { 1.0 + (10.0 / diameter.max(1.0)).min(0.15) }
+    }
+    pub fn circle_light(&self, stage: usize) -> Option<Spring> {
+        self.spring(std::f32::consts::TAU / [0.2, 0.45, 0.6][stage.min(2)], 1.0)
+    }
+    pub fn circle_light_out(&self) -> Duration { self.time(750.0) }
     /// Hover and press feedback drawn by the app itself.
     pub fn feedback(&self) -> Option<Spring> {
         self.spring(32.0, 1.0)
@@ -240,6 +290,73 @@ mod tests {
         assert!((s.sample(0.0, 0.0, 1.0, 3.0).0 - 1.0).abs() < 1e-4);
     }
 
+    #[test]
+    fn showcase_popup_rebounds_once_then_lands_and_reverses_without_jumps() {
+        let t = Instant::now();
+        let m = Motion { style: Style::Liquid, ..Default::default() };
+        let s = m.morph_open().unwrap();
+        let mut a = Animated::new(20.0);
+        assert_eq!(a.go(t, 500.0, Some(s)), 0.0);
+        // Exact sampled reference curve: showcase expandFrom(..., 0.5, 0.22).
+        for (ms, expected) in [(100, 0.403869), (200, 0.824766), (300, 0.991039),
+                              (400, 1.019924), (500, 1.011824), (600, 1.003463)] {
+            let v = (a.value(t + Duration::from_millis(ms)) - 20.0) / 480.0;
+            assert!((v - expected).abs() < 0.00001, "t={ms} got {v}");
+        }
+        assert!((s.overshoot() - 0.019924).abs() < 0.00001);
+        assert_eq!(a.value(t + Duration::from_secs(1)), 500.0);
+        assert!(m.liquid());
+        assert!(!Motion { style: Style::Calm, ..Default::default() }.liquid());
+        let later = t + Duration::from_millis(400);
+        let (x, vel) = a.at(later);
+        let returned = a.launch(later, 20.0, m.morph_close().unwrap());
+        assert!((returned - vel).abs() < 0.001);
+        assert!((a.at(later).0 - x).abs() < 0.001);
+        assert!(Motion { reduced: true, ..Default::default() }.morph_open().is_none());
+        assert!(Motion { reduced: true, ..Default::default() }.morph_finish().is_zero());
+    }
+    #[test]
+    fn circular_glass_press_grows_and_releases_like_showcase() {
+        let m = Motion { style: Style::Liquid, ..Default::default() };
+        let grow = m.circle_growth(46.0);
+        assert_eq!(grow, 1.15);
+        let down = m.circle_press(true).unwrap();
+        let up = m.circle_press(false).unwrap();
+        assert_eq!(down.overshoot(), 0.0);
+        assert!((up.overshoot() - 0.068076).abs() < 0.001);
+        assert!(up.sample(grow, 0.0, 1.0, 0.329).0 < 0.991);
+        let reduced = Motion { reduced: true, ..m };
+        assert!(reduced.circle_press(true).is_none() && reduced.circle_growth(46.0) == 1.0);
+        assert!(reduced.circle_light(0).is_none());
+    }
+    #[test]
+    fn liquid_routes_only_the_new_style_and_leaves_legacy_springs() {
+        for style in [Style::Springy, Style::Calm, Style::Liquid, Style::Fusion, Style::Stretch] {
+            let m = Motion { style, ..Default::default() };
+            assert_eq!(m.liquid(), matches!(style, Style::Liquid | Style::Fusion | Style::Stretch));
+            assert_eq!(m.liquid_circle(46.0, 46.0), m.liquid());
+            assert_eq!(m.fusion(), style == Style::Fusion);
+            assert_eq!(m.stretch(), style == Style::Stretch);
+            assert!(!m.liquid_circle(100.0, 46.0));
+            assert_eq!(m.popover(), Motion::default().popover());
+            assert!((m.popover().as_secs_f32() - 0.140).abs() < 0.000001);
+            assert_eq!(m.feedback(), Some(Spring::new(32.0, 1.0)));
+            assert_eq!(m.bounce(), Some(Spring::new(25.0, if style == Style::Calm { 1.0 } else { 0.42 })));
+        }
+        let m = Motion { style: Style::Liquid, speed: Speed::Snappy, reduced: false };
+        assert!((m.morph_open().unwrap().omega - std::f32::consts::TAU / 0.5 * 1.4).abs() < 0.001);
+        assert!(Motion { reduced: true, ..m }.morph_open().is_none());
+    }
+    #[test]
+    fn stretch_leads_vertically_without_warping_final_shape() {
+        let m=Motion {style:Style::Stretch,..Default::default()};
+        let y=m.stretch_spring(1,false).unwrap();
+        let x=m.stretch_spring(0,false).unwrap();
+        assert!(y.sample(0.,0.,1.,0.1).0 > x.sample(0.,0.,1.,0.1).0+0.1);
+        assert!((y.sample(0.,0.,1.,1.).0-1.).abs()<0.001);
+        assert!((x.sample(0.,0.,1.,1.).0-1.).abs()<0.001);
+        assert!(Motion{reduced:true,..m}.stretch_spring(1,false).is_none());
+    }
     #[test]
     fn velocity_is_the_derivative() {
         for z in [0.5, 0.8, 1.0, 1.6] {

@@ -241,6 +241,7 @@ pub struct Page {
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
+    held_bloom: Option<ContainerVisual>,
     turned: bool,
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
@@ -269,6 +270,7 @@ impl Page {
             marquee: None,
             sprites: HashMap::new(),
             gone: vec![],
+            held_bloom: None,
             turned: false,
             held: None,
             out: Out::default(),
@@ -578,8 +580,22 @@ impl Page {
     }
 
     /// A place gives way under the finger and lights up from there; `None` when it is let go.
-    pub fn press(&mut self, cx: &Cx, p: Place, at: Option<(f32, f32)>) -> Result<()> {
+    pub fn press(&mut self, cx: &Cx, p: Place, at: Option<(f32, f32)>, circle: bool) -> Result<()> {
         let k = cx.scale;
+        // Release the previous touch even if the page or island changed meanwhile.
+        if let Some(v) = self.held_bloom.take() {
+            go(&v, h!("Opacity"), None, 0.0, cx.motion.circle_light(2), Duration::ZERO)?;
+            self.gone.push((self.root.clone(), v.cast()?, Instant::now() + cx.motion.circle_light_out()));
+        }
+        if circle {
+            if let Some(((x, y), r)) = at.zip(self.spot(p).map(|s| s.r)).filter(|_| !cx.motion.reduced) {
+                let light = cx.st.pal.glow.alpha(if cx.st.pal.dark { 0.24 } else { 0.13 });
+                let v = play::held_bloom(cx.gfx, px(r, k), (x * k, y * k), light, cx.motion)?;
+                self.root.Children()?.InsertAbove(&v, &self.chrome.visual)?;
+                self.held_bloom = Some(v);
+            }
+            return Ok(());
+        }
         let frame = match p {
             Place::Chrome(_) => self.hover.as_ref(),
             Place::Body(_) => self.body.as_ref().map(|b| &b.hover),
@@ -777,6 +793,8 @@ pub struct Surface {
     /// The list under the chrome changed since anyone asked: places have new numbers.
     pub swapped: bool,
     pub glass: Glass,
+    /// Owner frame for an island popup's reversible geometry morph.
+    pub popup_origin: Option<Shape>,
     pub page: Page,
     old: Vec<(Page, Instant)>,
     /// Where it is or is heading, in units of the interface.
@@ -792,12 +810,12 @@ impl Surface {
         }
         glass.style(style, &cx.st.pal)?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
+        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, popup_origin: None, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
         s.page.paint(cx, &s.glass, what, r, false)?;
         Ok(s)
     }
-    fn shape(&self, cx: &Cx, r: Rect) -> Shape {
+    pub fn shape(&self, cx: &Cx, r: Rect) -> Shape {
         Shape { rect: px(r, cx.scale), radius: views::radius(&self.what, r.h) * cx.scale }
     }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.

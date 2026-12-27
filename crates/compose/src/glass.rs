@@ -4,7 +4,7 @@
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
-use smooth_motion::{Animated, Spring};
+use smooth_motion::{Animated, Motion, Spring};
 use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
@@ -96,8 +96,9 @@ pub struct Glass {
     rim: ShapeVisual,
     /// Clipped to the shape; its origin is the overlay's origin.
     pub content: ContainerVisual,
-    /// Not clipped; its origin is the overlay's origin too.
+    /// Normally not clipped so bar icons may magnify. Popup morphs clip this as well.
     pub above: ContainerVisual,
+    shape_geometry: CompositionRoundedRectangleGeometry,
     anchor: Cell<(f32, f32)>,
     values: RefCell<[Animated; 5]>,
     visible: Cell<bool>,
@@ -174,6 +175,7 @@ impl Glass {
             rim,
             content,
             above,
+            shape_geometry: geo,
             anchor: Cell::new((0.0, 0.0)),
             values: RefCell::new([Animated::new(0.0); 5]),
             visible: Cell::new(false),
@@ -306,6 +308,35 @@ impl Glass {
         }
         Ok(())
     }
+    /// The same shape springs as normal layout, but launch from rest at full speed.
+    fn launch_to(&self, s: Shape, spring: Spring) -> Result<()> {
+        let now = Instant::now();
+        let target = self.numbers(s);
+        let mut vals = self.values.borrow_mut();
+        for (i, a) in vals.iter_mut().enumerate() {
+            let from = a.value(now);
+            let v = a.launch(now, target[i], spring);
+            drive_values(&self.gfx.compositor, &self.props, NAMES[i], a, from, target[i], Some(spring), v, now)?;
+        }
+        Ok(())
+    }
+    fn stretch_to(&self, s: Shape, motion: Motion, closing: bool) -> Result<()> {
+        let now=Instant::now();
+        let target=self.numbers(s);
+        for (i,a) in self.values.borrow_mut().iter_mut().enumerate() {
+            let spring=motion.stretch_spring(i,closing);
+            if a.target() != target[i] || spring != Some(a.spring) {
+                drive(&self.gfx.compositor,&self.props,NAMES[i],a,target[i],spring,now)?;
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn backdrop_brush(&self) -> Result<CompositionBrush> { self.backdrop.Brush() }
+    pub(crate) fn material_visuals(&self) -> Result<Vec<Visual>> {
+        let mut v=vec![self.backdrop.cast()?,self.tint.cast()?,self.shadow.cast()?,self.rim.cast()?];
+        if let Some(f)=&*self.frost.borrow() {v.push(f.cast()?);}
+        Ok(v)
+    }
     /// Where it is on screen right now.
     pub fn shape(&self, now: Instant) -> Shape {
         let v = self.values.borrow();
@@ -338,13 +369,13 @@ impl Glass {
         self.root.SetIsVisible(false)
     }
     /// Give way a little under the finger.
-    pub fn press(&self, down: bool, on: Option<Spring>) -> Result<()> {
+    pub fn press(&self, down: bool, press_scale: f32, on: Option<Spring>) -> Result<()> {
         if self.pressed.replace(down) == down {
             return Ok(());
         }
         let r = self.target().rect;
         self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
-        scale(&self.root, None, if down { 0.955 } else { 1.0 }, on, Duration::ZERO)
+        scale(&self.root, None, if down { press_scale } else { 1.0 }, on, Duration::ZERO)
     }
     /// Rise towards the pointer by `dy` pixels; 0 to lie down again.
     pub fn lift(&self, dy: f32, on: Option<Spring>) -> Result<()> {
@@ -361,6 +392,47 @@ impl Glass {
     }
     pub fn anchor(&self) -> (f32, f32) {
         self.anchor.get()
+    }
+    /// Morph an island frame into its popup. Shape, blur, shadow and rim move together;
+    /// text is painted at its final size and simply revealed, never scaled.
+    pub fn morph_from(&self, from: Shape, to: Shape, motion: Motion) -> Result<()> {
+        self.show()?;
+        let Some(spring) = motion.morph_open() else { return self.move_to(to, None); };
+        self.above.SetClip(&self.gfx.compositor.CreateGeometricClipWithGeometry(&self.shape_geometry)?)?;
+        self.move_to(from, None)?;
+        // Start at rest: the showcase menu's physical spring carries its own
+        // restrained landing rebound. Content stays pinned at its original size.
+        if motion.stretch() { self.stretch_to(to,motion,false)?; }
+        else { self.move_to(to, Some(spring))?; }
+        for v in [&self.content, &self.above] {
+            fade(v, Some(0.0), 1.0, motion.content_in(), motion.morph_content_delay())?;
+        }
+        Ok(())
+    }
+    /// Reverse the morph into the owner. Keep the live spring's current velocity;
+    /// a quick close during opening does not jump to the resting rectangle.
+    pub fn morph_into(&self, to: Shape, motion: Motion) -> Result<()> {
+        let Some(spring) = motion.morph_close() else { return self.hide(); };
+        if !self.visible() { return self.hide(); }
+        self.visible.set(false);
+        let time = motion.morph_finish();
+        self.fade_until.set(Some(Instant::now() + time));
+        if motion.stretch() { self.stretch_to(to,motion,true)?; }
+        else { self.launch_to(to, spring)?; }
+        for v in [&self.content, &self.above] { fade(v, None, 0.0, motion.content_out(), Duration::ZERO)?; }
+        let fade_time = time.mul_f32(0.35);
+        fade(&self.root, None, 0.0, fade_time, time - fade_time)
+    }
+    /// A popup opened again during its exit adopts the existing visual and trajectory.
+    pub fn resume_morph(&self, to: Shape, motion: Motion) -> Result<()> {
+        self.visible.set(true);
+        self.fade_until.set(None);
+        self.root.SetIsVisible(true)?;
+        if motion.stretch() { self.stretch_to(to,motion,false)?; }
+        else { self.move_to(to, motion.morph_open())?; }
+        fade(&self.root, None, 1.0, motion.content_in(), Duration::ZERO)?;
+        for v in [&self.content, &self.above] { fade(v, None, 1.0, motion.content_in(), Duration::ZERO)?; }
+        Ok(())
     }
     /// Fade and scale in from the point nearest its owner.
     pub fn pop_in(&self, from: (f32, f32), time: Duration) -> Result<()> {
@@ -394,10 +466,48 @@ impl Glass {
     }
 }
 
+#[cfg(test)]
+mod morph_tests {
+    use super::*;
+    use windows::Win32::System::WinRT::*;
+    #[test]
+    fn native_glass_morph_can_reverse_and_reopen_without_new_surface() -> Result<()> {
+        unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED)?;
+            let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
+            let gfx = Gfx::new()?;
+            crate::fusion::tests::native_path_topology_and_interop(&gfx)?;
+            crate::fusion::tests::native_skin_restores_both_materials(&gfx)?;
+            let glass = Glass::new(&gfx, (1920.0, 1080.0))?;
+            glass.set_anchor(0.5, 1.0)?;
+            let from = Shape { rect: rect(880.0, 1026.0, 160.0, 46.0), radius: 23.0 };
+            let to = Shape { rect: rect(760.0, 600.0, 400.0, 400.0), radius: 28.0 };
+            let motion = Motion { style: smooth_motion::Style::Liquid, ..Default::default() };
+            glass.morph_from(from, to, motion)?;
+            assert!(glass.visible() && glass.target() == to);
+            glass.morph_into(from, motion)?;
+            assert!(glass.leaving() && glass.target() == from);
+            glass.resume_morph(to, motion)?;
+            assert!(glass.visible() && !glass.leaving() && glass.target() == to);
+            let reduced = Motion { reduced: true, ..motion };
+            glass.morph_into(from, reduced)?;
+            assert!(!glass.visible());
+            glass.morph_from(from, to, reduced)?;
+            assert_eq!(glass.shape(Instant::now()), to);
+        }
+        Ok(())
+    }
+}
+
 /// Run one number on a spring in the compositor, starting from where it is and how fast it moves.
 pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<()> {
     let from = a.value(now);
     let v = a.go(now, target, spring);
+    drive_values(c, props, name, a, from, target, spring, v, now)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drive_values(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &Animated, from: f32, target: f32, spring: Option<Spring>, v: f32, now: Instant) -> Result<()> {
     match spring {
         Some(s) if !a.settled(now) => {
             let x = c.CreateSpringScalarAnimation()?;

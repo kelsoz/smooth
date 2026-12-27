@@ -218,6 +218,30 @@ pub fn bloom(gfx: &Gfx, r: Rect, radius: f32, at: (f32, f32), col: Color, time: 
     shine(&v, &[(0.0, 0.7), (0.15, 1.0), (0.4, 0.75), (1.0, 0.0)], time)?;
     Ok(spot)
 }
+/// A restrained touch gleam held under the pointer until release. Native radial
+/// brush and spring properties: no bitmap repaint or frame-by-frame work.
+pub fn held_bloom(gfx: &Gfx, r: Rect, at: (f32, f32), col: Color, motion: smooth_motion::Motion) -> Result<ContainerVisual> {
+    let c = &gfx.compositor;
+    let spot = c.CreateContainerVisual()?;
+    spot.SetOffset(Vector3 { X: r.x, Y: r.y, Z: 0.0 })?;
+    spot.SetSize(Vector2 { X: r.w, Y: r.h })?;
+    let geo = c.CreateRoundedRectangleGeometry()?;
+    geo.SetSize(Vector2 { X: r.w, Y: r.h })?;
+    let q = r.w.min(r.h) * 0.5;
+    geo.SetCornerRadius(Vector2 { X: q, Y: q })?;
+    spot.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
+    let (x, y) = (at.0 - r.x, at.1 - r.y);
+    let reach = r.w.max(r.h) * 1.2;
+    let v = c.CreateSpriteVisual()?;
+    v.SetSize(Vector2 { X: reach * 2.0, Y: reach * 2.0 })?;
+    v.SetOffset(Vector3 { X: x - reach, Y: y - reach, Z: 0.0 })?;
+    v.SetCenterPoint(Vector3 { X: reach, Y: reach, Z: 0.0 })?;
+    v.SetBrush(&light(c, col)?)?;
+    spot.Children()?.InsertAtTop(&v)?;
+    scale(&v, Some(0.01), 1.0, motion.circle_light(1), Duration::ZERO)?;
+    go(&spot, h!("Opacity"), Some(0.0), 1.0, motion.circle_light(0), Duration::ZERO)?;
+    Ok(spot)
+}
 /// Brightness over time.
 fn shine(v: &SpriteVisual, keys: &[(f32, f32)], time: Duration) -> Result<()> {
     let a = v.Compositor()?.CreateScalarKeyFrameAnimation()?;

@@ -1097,7 +1097,7 @@ impl App {
         };
         let accent = accent.unwrap_or(self.st.accent);
         self.motion = Motion {
-            style: if cfg.look.style == MotionStyle::Calm { Style::Calm } else { Style::Springy },
+            style: match cfg.look.style { MotionStyle::Springy => Style::Springy, MotionStyle::Calm => Style::Calm, MotionStyle::Liquid => Style::Liquid, MotionStyle::Fusion => Style::Fusion, MotionStyle::Stretch => Style::Stretch },
             speed: match cfg.look.speed {
                 MotionSpeed::Relaxed => Speed::Relaxed,
                 MotionSpeed::Normal => Speed::Normal,
@@ -1484,28 +1484,12 @@ impl App {
             Some(p) => p.monitor,
             None => self.here(),
         });
-        let island = match &what {
-            What::Widget(i) => *i,
-            What::Quick(q) => {
-                let s = self.screen(monitor);
-                crate::layout::quick_island(*q, |i| s.is_some_and(|s| s.island(i).is_some()))
-            }
-            What::Weather | What::Calendar => Island::Status,
-            What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
-            What::Windows(_) => Island::Apps,
-            _ => Island::Pill,
-        };
-        let from = from.or_else(|| {
-            let s = self.screen(monitor)?;
-            if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {
-                return s.island(island).or_else(|| s.island(Island::Pill)).or_else(|| s.island(Island::Apps));
-            }
-            // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.
-            let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
-            let bar = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill))).or_else(|| s.surface(Slot::Bar(Island::Apps)))?;
-            let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
-            Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
-        });
+        let from = self.screen(monitor).and_then(|s| {
+            crate::overlay::island_anchor(&what, |i| s.island(i)).or(from).or_else(|| {
+                let owner = if matches!(what, What::Windows(_)) { Island::Apps } else { Island::Pill };
+                s.island(owner).or_else(|| s.island(Island::Apps))
+            })
+        }).or(from);
         let fresh = self.panel() != Some(&what);
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });

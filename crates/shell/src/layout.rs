@@ -1,12 +1,11 @@
 //! Where the islands of one screen go.
-use crate::state::{Quick, State};
+use crate::state::State;
 use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
 use smooth_core::config::{Edge, Island};
 use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
 use smooth_core::{rect, Rect};
-use std::cmp::Ordering;
 
 pub const GAP: f32 = 8.0;
 pub const MARGIN: f32 = 8.0;
@@ -16,6 +15,7 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
+    let grown = grown.map(|(i, (w, h))| (i, (w.min((ctx.w - 2.0 * MARGIN).max(1.0)), h.min((ctx.h - 2.0 * MARGIN).max(1.0)))));
     let order = &st.cfg.bar.order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().filter(|i| **i != Island::Pill || st.cfg.bar.show_hub).map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
@@ -39,14 +39,8 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     }
     let mut placed = row(&items, ctx.w, GAP);
     if let Some((i, s)) = grown {
-        // A panel stays over its island, and one from the side opens away from the pill.
-        let at = order.iter().position(|o| *o == i).unwrap_or(mid);
-        let hold = match at.cmp(&mid) {
-            Ordering::Less => 1.0,
-            Ordering::Equal => 0.5,
-            Ordering::Greater => 0.0,
-        };
-        placed = grow(&placed, i, s.0, hold, ctx.w, GAP, MARGIN);
+        // An expanded island keeps its centre as well, unless the screen edge requires a shift.
+        placed = grow(&placed, i, s.0, 0.5, ctx.w, GAP, MARGIN);
     }
     let bottom = st.cfg.bar.edge == Edge::Bottom;
     let line = if bottom { ctx.h - MARGIN - bar::PILL_H / 2.0 } else { MARGIN + bar::PILL_H / 2.0 };
@@ -61,15 +55,6 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         (p.kind, rect(p.x, if bottom { line + rest / 2.0 - h } else { line - rest / 2.0 }, p.w, h))
     };
     placed.into_iter().map(place).collect()
-}
-
-/// The island a quick panel belongs to: the tray chooser belongs to the tray island while that is on the bar.
-pub fn quick_island(q: Quick, present: impl Fn(Island) -> bool) -> Island {
-    if q == Quick::Tray && present(Island::Tray) {
-        Island::Tray
-    } else {
-        Island::Status
-    }
 }
 
 /// Keep the whole row clear, even when a notification makes the pill taller.
@@ -107,6 +92,8 @@ pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
 mod tests {
     use super::*;
     use smooth_compose::Gfx;
+    use crate::state::{Quick, What};
+    use crate::overlay::island_anchor;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, locale: smooth_core::i18n::Locale::En, accent: None };
         (Ctx { apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
@@ -200,11 +187,11 @@ mod tests {
     fn start_and_search_share_an_anchor() {
         let (ctx, mut st) = screen(1920.0, 1080.0);
         st.cfg.bar.magnify = false;
-        let button = rect(902.0, 1033.0, 36.0, 32.0);
+        let dock = rect(902.0, 1030.0, 260.0, 46.0);
         for size in [(640.0, 615.0), (800.0, 478.0)] {
-            let r = popover(&st, ctx, button, size);
+            let r = popover(&st, ctx, dock, size);
             assert_eq!((r.w, r.h), size);
-            assert_eq!(r.cx(), button.cx());
+            assert_eq!(r.cx(), dock.cx());
             assert_eq!(r.bottom(), ctx.h - MARGIN - bar::PILL_H - 10.0);
         }
     }
@@ -236,10 +223,10 @@ mod tests {
                 let tray = row.iter().find(|i| i.0 == Island::Tray).expect("tray island").1;
                 let status = row.iter().find(|i| i.0 == Island::Status).expect("status island").1;
                 assert!((tray.cx() - status.cx()).abs() > 1.0);
-                let present = |i: Island| row.iter().any(|p| p.0 == i);
+                let find = |i: Island| row.iter().find(|p| p.0 == i).map(|p| p.1);
                 let size = (384.0, 300.0);
-                let anchor = |q| row.iter().find(|p| p.0 == quick_island(q, present)).unwrap().1;
-                assert_eq!(quick_island(Quick::Tray, present), Island::Tray);
+                let anchor = |q| island_anchor(&What::Quick(q), find).unwrap();
+                assert_eq!(anchor(Quick::Tray), tray);
                 let r = popover(&st, ctx, anchor(Quick::Tray), size);
                 let clamped = r.x <= MARGIN + 0.01 || r.right() >= w - MARGIN - 0.01;
                 assert!((r.cx() - tray.cx()).abs() < 1.0 || clamped, "{r:?} not over tray {tray:?} on {w}x{h} {edge:?}");
@@ -252,12 +239,11 @@ mod tests {
                     }
                 }
                 for q in [Quick::Main, Quick::Wifi, Quick::Bluetooth, Quick::Sound, Quick::Power] {
-                    assert_eq!(quick_island(q, present), Island::Status, "{q:?}");
+                    assert_eq!(anchor(q), status, "{q:?}");
                     assert_eq!(popover(&st, ctx, anchor(q), size), popover(&st, ctx, status, size));
                 }
                 // Without the tray island the chooser falls back to the status island.
-                assert_eq!(quick_island(Quick::Tray, |_| false), Island::Status);
-                assert_eq!(quick_island(Quick::Tray, |i| i != Island::Tray), Island::Status);
+                assert_eq!(island_anchor(&What::Quick(Quick::Tray), |i| if i == Island::Tray { None } else { find(i) }), Some(status));
             }
         }
     }

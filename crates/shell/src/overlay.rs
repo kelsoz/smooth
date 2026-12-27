@@ -8,6 +8,8 @@ use crate::views;
 use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
+use smooth_compose::glass::Shape;
+use smooth_compose::fusion::Fusion;
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
 use smooth_core::config::{Edge, Island};
 use smooth_core::{rect, Rect};
@@ -46,21 +48,37 @@ pub struct Cargo {
 
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
-    if st.cfg.bar.floating_panels || *w == What::Quick(Quick::Tray) {
+    let grows = matches!(w, What::Start | What::Home | What::Code | What::Clips | What::Shot | What::Update | What::Quick(Quick::Main | Quick::Wifi | Quick::Bluetooth | Quick::Sound | Quick::Power));
+    if st.cfg.bar.floating_panels || !grows {
         None
     } else {
         panel_owner(w).filter(|i| *i != Island::Pill || st.cfg.bar.show_hub)
     }
 }
 
-/// The island that normally expands, even when the panel is set to float.
+/// The actual owner of an island panel, whether floating or expanded.
+/// An app's individual window previews and context menus deliberately have no owner here:
+/// those must remain near the particular button or pointer.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Start => Some(Island::Apps),
+        What::Home | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
         What::Quick(Quick::Tray) => Some(Island::Tray),
-        What::Quick(_) => Some(Island::Status),
+        What::Quick(_) | What::Calendar | What::Weather => Some(Island::Status),
+        What::Widget(i) => Some(*i),
         _ => None,
     }
+}
+
+/// Shared anchor for keyboard, button and live layout updates. Select a sensible fallback
+/// if the owner is hidden (or the tray is off), without turning ordinary menus into island panels.
+pub fn island_anchor(w: &What, find: impl Fn(Island) -> Option<Rect>) -> Option<Rect> {
+    let owner = panel_owner(w)?;
+    find(owner).or_else(|| match owner {
+        Island::Tray => find(Island::Status),
+        Island::Pill => find(Island::Apps),
+        _ => find(Island::Pill).or_else(|| find(Island::Apps)),
+    })
 }
 pub fn in_the_middle(w: &What) -> bool {
     matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher)
@@ -129,6 +147,15 @@ pub enum Slot {
     Bar(Island),
 }
 
+struct ActiveFusion {
+    skin: Fusion,
+    owner: Island,
+    what: What,
+    source: Shape,
+    target: Shape,
+    opening: bool,
+}
+
 pub struct Overlay {
     pub m: Monitor,
     pub scale: f32,
@@ -160,6 +187,8 @@ pub struct Overlay {
     tray_cargo: Option<Surface>,
     target: Option<[Frame; 2]>,
     leaving: Vec<(Surface, Option<Carrier>)>,
+    /// One temporary skin for a short geometry transition; never an idle task.
+    fusion: Option<ActiveFusion>,
     /// Drag previews fading out after a drop, and when to remove them.
     fading_drags: Vec<(ContainerVisual, Instant)>,
     /// Only one screenshot can own the pill. Fading clipboard drags are independent.
@@ -225,6 +254,7 @@ impl Overlay {
             tray_cargo: None,
             target: None,
             leaving: vec![],
+            fusion: None,
             fading_drags: vec![],
             shot_flight: None,
             held: None,
@@ -249,6 +279,7 @@ impl Overlay {
 
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
     pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
+        self.fusion.take();
         let backdrop = match wall {
             _ if solid => Backdrop::Solid,
             Some(b) => {
@@ -373,6 +404,14 @@ impl Overlay {
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
+        let tray_anchor = self.pop.as_ref().filter(|s| s.what == What::Quick(Quick::Tray)).map(|s| s.rect);
+        let anchor_of = |p: &Panel| {
+            // During tray drag retain its starting popup anchor to avoid moving the drop target.
+            // On release it follows the bar's new layout, like every other island popup.
+            if p.what == What::Quick(Quick::Tray) && st.tray_drag.is_some() { return tray_anchor.unwrap_or(p.from); }
+            island_anchor(&p.what, |i| places.iter().find(|v| v.0 == i).map(|v| v.1)).unwrap_or(p.from)
+        };
+        let owner_shape = |w: &What| island_anchor(w, |i| places.iter().find(|v| v.0 == i).map(|v| v.1)).map(|r| Shape { rect: px(r, self.scale), radius: views::bar::ISLAND_RADIUS.min(r.h / 2.0).min(r.w / 2.0) * self.scale });
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
@@ -380,10 +419,23 @@ impl Overlay {
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
-                w if panel_owner(w).is_some() && grows_from(st, w).is_none() => layout::popover(st, cx.ctx, p.from, s),
+                w if panel_owner(w).is_some() && grows_from(st, w).is_none() => layout::popover(st, cx.ctx, anchor_of(p), s),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
+        let mut fusion_request: Option<(What, bool)> = None;
+        // A changed owner, new popup, resize, or interrupted animation invalidates
+        // the planned path. Drop the guard before substituting another material.
+        if self.fusion.as_ref().is_some_and(|f| {
+            !motion.fusion() || shown.held.is_some()
+                || !self.side.shows(f.owner)
+                || self.bar.iter().find(|b| b.0 == f.owner).is_none_or(|b| b.1.glass.target() != f.source)
+                || if f.opening {
+                    panel.as_ref().is_none_or(|p| p.what != f.what || self.pop.as_ref().is_none_or(|s| s.glass.target() != f.target || px(rect_of(p), self.scale) != f.target.rect))
+                } else { panel.is_some() }
+        }) {
+            self.fusion.take();
+        }
         let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
         for (slot, want, anchor) in slots {
             match (slot.as_mut(), want) {
@@ -391,26 +443,71 @@ impl Overlay {
                     let r = rect_of(&p);
                     let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
                     s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| s.what == p.what).or(motion.panel()) })?;
+                    s.popup_origin = if motion.liquid() { owner_shape(&p.what) } else { None };
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
-                    let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
-                    self.panels.Children()?.InsertAtTop(&s.glass.root)?;
-                    let at = match &p.what {
-                        What::Menu(_) => (p.from.x, p.from.y),
-                        _ if anchor == (0.5, 0.5) => (r.cx(), r.cy()),
-                        _ => (p.from.cx(), if bottom { r.bottom() } else { r.y }),
+                    let origin = if motion.liquid() { owner_shape(&p.what) } else { None };
+                    // A quick toggle during close reclaims the same surface instead of showing
+                    // two copies or restarting from the island. This is also the shared entry path
+                    // for every island-owned popup.
+                    let reuse = origin.and_then(|_| self.leaving.iter().position(|(s, c)| c.is_none() && s.what == p.what && s.popup_origin.is_some() && s.glass.leaving()));
+                    let mut s = if let Some(i) = reuse {
+                        let (mut s, _) = self.leaving.remove(i);
+                        s.update(&cx, &p.what, r, dirty, motion.morph_open())?;
+                        s.glass.resume_morph(s.shape(&cx, r), motion)?;
+                        self.panels.Children()?.Remove(&s.glass.root)?;
+                        self.panels.Children()?.InsertAtTop(&s.glass.root)?;
+                        s
+                    } else {
+                        let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                        self.panels.Children()?.InsertAtTop(&s.glass.root)?;
+                        if let Some(from) = origin {
+                            s.glass.morph_from(from, s.shape(&cx, r), motion)?;
+                        } else {
+                            let at = match &p.what {
+                                What::Menu(_) => (p.from.x, p.from.y),
+                                _ if anchor == (0.5, 0.5) => (r.cx(), r.cy()),
+                                _ => (anchor_of(&p).cx(), if bottom { r.bottom() } else { r.y }),
+                            };
+                            let time = if p.what == What::Switcher { motion.popover().mul_f32(0.6) } else { motion.popover() };
+                            s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
+                        }
+                        s
                     };
-                    let time = if p.what == What::Switcher { motion.popover().mul_f32(0.6) } else { motion.popover() };
-                    s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
+                    s.popup_origin = origin;
+                    if motion.fusion() && origin.is_some() && !in_the_middle(&p.what) {fusion_request=Some((p.what.clone(),true));}
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
-                    let s = slot.take().unwrap();
-                    s.glass.pop_out(motion.popover().mul_f32(0.8))?;
+                    let mut s = slot.take().unwrap();
+                    if let Some(origin) = motion.liquid().then(|| owner_shape(&s.what).or(s.popup_origin)).flatten() {
+                        s.glass.morph_into(origin, motion)?;
+                        s.popup_origin = Some(origin);
+                        if motion.fusion() && !in_the_middle(&s.what) {fusion_request=Some((s.what.clone(),false));}
+                    } else {
+                        s.glass.pop_out(motion.popover().mul_f32(0.8))?;
+                    }
                     self.leaving.push((s, None));
                 }
                 (None, None) => {}
+            }
+        }
+        if let Some((what, opening)) = fusion_request {
+            self.fusion.take();
+            // The owner must be an actual independently visible island. Hidden-
+            // owner fallbacks and expanded-in-place panels retain Liquid morph.
+            if let Some(owner)=panel_owner(&what).filter(|i|self.side.shows(*i)) {
+                let source=self.bar.iter().find(|b|b.0==owner && matches!(b.1.what,What::Island(_))).map(|b|&b.1.glass);
+                let target=if opening {self.pop.as_ref()} else {self.leaving.iter().rev().find(|(s,c)|c.is_none()&&s.what==what).map(|(s,_)|s)}.map(|s|&s.glass);
+                if let (Some(source),Some(target))=(source,target) {
+                    let time=if opening { motion.morph_finish().mul_f32(2.7) } else { motion.morph_finish() };
+                    // A failure of any documented compositor feature is a safe fallback:
+                    // the existing geometry morph and content never depend on this skin.
+                    if let Ok(Some(skin))=Fusion::new(&self.gfx,&self.bars,source,target,&st.pal,self.scale,size,Self::shadow(st),time,opening) {
+                        self.fusion=Some(ActiveFusion{skin,owner,what,source:source.target(),target:target.target(),opening});
+                    }
+                }
             }
         }
         self.haul(st, motion, shown.cargo.as_ref(), dirty)?;
@@ -817,7 +914,7 @@ impl Overlay {
     /// Something has landed in an island: it gives way for a moment.
     pub fn land(&self, i: Island, motion: Motion) {
         if let Some(s) = self.surface(Slot::Bar(i)).filter(|_| !motion.reduced && self.side.shows(i)) {
-            let _ = s.glass.press(true, None).and_then(|_| s.glass.press(false, motion.bounce()));
+            let _ = s.glass.press(true, 0.955, None).and_then(|_| s.glass.press(false, 0.955, motion.bounce()));
         }
     }
     /// For games: not even the thread at the edge stays.
@@ -827,7 +924,8 @@ impl Overlay {
 
     /// Finish what was scheduled. Returns when to look again.
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
-        let mut next: Option<Instant> = None;
+        if self.fusion.as_ref().is_some_and(|f| now>=f.skin.end) {self.fusion.take();}
+        let mut next: Option<Instant> = self.fusion.as_ref().map(|f| f.skin.end);
         let mut soon = |t: Option<Instant>| {
             if let Some(t) = t {
                 next = Some(next.map_or(t, |n| n.min(t)));
@@ -882,6 +980,7 @@ impl Overlay {
 
 impl Drop for Overlay {
     fn drop(&mut self) {
+        self.fusion.take();
         self.thumbs.clear();
         self.strip = None;
         crate::uia::forget(self.input);
@@ -900,7 +999,8 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
-            for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot, What::Update] {
+            assert_eq!(grows_from(&st, &What::Start), (!floating).then_some(Island::Apps));
+            for what in [What::Home, What::Clips, What::Code, What::Shot, What::Update] {
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
             }
             assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
@@ -910,6 +1010,25 @@ mod tests {
             st.cfg.bar.show_hub = true;
             assert_eq!(grows_from(&st, &What::Widget(Island::Github)), None);
         }
+    }
+    #[test]
+    fn island_popups_use_whole_island_anchors() {
+        let dock = rect(800.0, 1040.0, 320.0, 40.0);
+        let hub = rect(650.0, 1040.0, 128.0, 40.0);
+        let status = rect(1140.0, 1040.0, 340.0, 40.0);
+        let tray = rect(500.0, 1040.0, 120.0, 40.0);
+        let find = |i| match i { Island::Apps => Some(dock), Island::Pill => Some(hub), Island::Status => Some(status), Island::Tray => Some(tray), _ => None };
+        assert_eq!(island_anchor(&What::Start, find), Some(dock));
+        assert_eq!(island_anchor(&What::Home, find), Some(hub));
+        assert_eq!(island_anchor(&What::Calendar, find), Some(status));
+        assert_eq!(island_anchor(&What::Weather, find), Some(status));
+        assert_eq!(island_anchor(&What::Quick(Quick::Main), find), Some(status));
+        assert_eq!(island_anchor(&What::Quick(Quick::Tray), find), Some(tray));
+        assert_eq!(island_anchor(&What::Quick(Quick::Tray), |i| if i == Island::Tray { None } else { find(i) }), Some(status));
+        assert_eq!(island_anchor(&What::Home, |i| if i == Island::Pill { None } else { find(i) }), Some(dock));
+        assert_eq!(island_anchor(&What::Widget(Island::Apps), find), Some(dock));
+        assert_eq!(island_anchor(&What::Menu(Menu::Bar), find), None);
+        assert_eq!(island_anchor(&What::Windows("app".into()), find), None);
     }
     #[test]
     fn the_bar_leaves_only_when_nobody_needs_it() {

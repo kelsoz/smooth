@@ -51,7 +51,7 @@ choice!(
 );
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
-choice!(MotionStyle { Springy, Calm });
+choice!(MotionStyle { Springy, Calm, Liquid, Fusion, Stretch });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
@@ -502,6 +502,16 @@ mod tests {
         assert!(!saved.bar.magnify);
     }
 
+    #[test]
+    fn motion_styles_keep_old_config_and_add_liquid_opt_in() {
+        for (raw, expected) in [("springy", MotionStyle::Springy), ("calm", MotionStyle::Calm), ("liquid", MotionStyle::Liquid), ("fusion", MotionStyle::Fusion), ("stretch", MotionStyle::Stretch)] {
+            let c = Config::parse(&format!("[look]\nstyle = \"{raw}\""));
+            assert_eq!(c.look.style, expected);
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).look.style, expected);
+        }
+        assert_eq!(Config::default().look.style, MotionStyle::Springy);
+        assert_eq!(Config::parse("[look]\nstyle = \"unknown\"").look.style, MotionStyle::Springy);
+    }
     #[test]
     fn round_trip() {
         let mut c = Config::default();

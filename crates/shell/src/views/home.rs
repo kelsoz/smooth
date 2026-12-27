@@ -446,7 +446,7 @@ mod tests {
     fn the_status_date_opens_the_calendar() {
         let (st, _) = state();
         assert_eq!(crate::views::topics(&What::Calendar) & crate::views::topic::AGENDA, crate::views::topic::AGENDA);
-        assert_eq!(crate::overlay::panel_owner(&What::Calendar), None);
-        let _ = st;
+        assert_eq!(crate::overlay::panel_owner(&What::Calendar), Some(smooth_core::config::Island::Status));
+        assert_eq!(crate::overlay::grows_from(&st, &What::Calendar), None);
     }
 }
